@@ -32,7 +32,7 @@ pub struct EnhanceConfig {
 
 /// 启动时按配置开启各功能
 pub fn init(app: &AppHandle) {
-    let cfg = app.state::<ConfigStore>().get().enhance;
+    let cfg = app.state::<ConfigStore>().get().enhance.clone();
     stats::apply(app, &cfg.stats);
     scroll::apply(&cfg.scroll);
     input_source::apply(app, &cfg.input_source);
@@ -126,7 +126,7 @@ pub mod commands {
             errors.insert("switcher", e);
         }
         EnhanceState {
-            config: app.state::<ConfigStore>().get().enhance,
+            config: app.state::<ConfigStore>().get().enhance.clone(),
             originals: originals(),
             accessibility: tap::accessibility_trusted(),
             errors,
@@ -142,7 +142,7 @@ pub mod commands {
     #[tauri::command]
     pub fn enhance_set(app: AppHandle, config: EnhanceConfig) -> Result<EnhanceState, String> {
         let store = app.state::<ConfigStore>();
-        let old = store.get().enhance;
+        let old = store.get().enhance.clone();
         store.update(|c| c.enhance = config.clone())?;
         apply_changes(&app, &old, &config);
         Ok(state(&app))
@@ -151,7 +151,7 @@ pub mod commands {
     /// 重新启动需要权限的功能（用户刚授予「辅助功能」权限后调用）
     #[tauri::command]
     pub fn enhance_retry(app: AppHandle) -> EnhanceState {
-        let cfg = app.state::<ConfigStore>().get().enhance;
+        let cfg = app.state::<ConfigStore>().get().enhance.clone();
         scroll::apply(&cfg.scroll);
         switcher::apply(&app, &cfg.switcher);
         input_source::apply(&app, &cfg.input_source);
@@ -168,7 +168,7 @@ pub mod commands {
     #[tauri::command]
     pub fn enhance_import(app: AppHandle, feature: String) -> Result<ImportResult, String> {
         let store = app.state::<ConfigStore>();
-        let old = store.get().enhance;
+        let old = store.get().enhance.clone();
         let mut new = old.clone();
         let message = import::import(&feature, &mut new)?;
         store.update(|c| c.enhance = new.clone())?;

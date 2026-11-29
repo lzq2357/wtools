@@ -1,0 +1,5 @@
+# 链接时的最低系统版本要与 tauri.conf.json 的 minimumSystemVersion 一致。
+# Rust 的 aarch64-apple-darwin 默认按 11.0 链接，而依赖是按 12.0 编的，
+# 不对齐会在链接阶段刷一片「built for newer macOS version」告警。
+[env]
+MACOSX_DEPLOYMENT_TARGET = "12.0"

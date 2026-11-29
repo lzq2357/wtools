@@ -1,0 +1,158 @@
+/* 文本对比窗口 */
+@import "../lib/json/editor.css";
+
+/* 左右两栏与差异明细 */
+.labels {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+.labels .side {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+  padding: 2px var(--sp-2) 2px var(--sp-3);
+}
+.labels .side + .side {
+  border-left: 1px solid var(--border);
+}
+/* 每侧自己的几个整理动作：比工具栏按钮轻一档，不抢「格式化两侧」的风头 */
+.labels .mini {
+  flex: none;
+  height: 18px;
+  padding: 0 var(--sp-1h);
+  border: 0;
+  border-radius: var(--r-xs);
+  background: none;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  cursor: default;
+}
+.labels .mini:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.merge {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.merge .cm-mergeView {
+  flex: 1;
+  height: 100%;
+}
+.cm-mergeView .cm-merge-a .cm-changedLine,
+.cm-mergeView .cm-deletedChunk {
+  background-color: var(--j-del-bg) !important;
+}
+.cm-mergeView .cm-merge-b .cm-changedLine,
+.cm-mergeView .cm-inlineChangedLine {
+  background-color: var(--j-add-bg) !important;
+}
+.cm-mergeView .cm-merge-a .cm-changedText,
+.cm-mergeView .cm-deletedChunk .cm-deletedText {
+  background: var(--j-del-text) !important;
+  border-radius: 2px;
+}
+.cm-mergeView .cm-merge-b .cm-changedText {
+  background: var(--j-add-text) !important;
+  border-radius: 2px;
+}
+.cm-mergeView .cm-changeGutter {
+  width: 3px;
+  padding: 0;
+}
+.cm-mergeView .cm-merge-a .cm-changedLineGutter {
+  background: var(--danger);
+}
+.cm-mergeView .cm-merge-b .cm-changedLineGutter {
+  background: var(--success);
+}
+.cm-collapsedLines {
+  background: var(--bg) !important;
+  color: var(--text-secondary) !important;
+}
+
+.k-added {
+  color: var(--success);
+}
+.k-removed {
+  color: var(--danger);
+}
+.k-changed {
+  color: var(--warning);
+}
+
+.diff-list {
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+}
+.diff-list.open {
+  height: 200px;
+}
+.diff-head {
+  border: 0;
+  background: none;
+  font-size: var(--fs-sm);
+  color: var(--text);
+  text-align: left;
+  padding: var(--sp-1h) var(--sp-3);
+}
+.rows {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 var(--sp-1h) var(--sp-1h);
+}
+.row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  border: 0;
+  background: none;
+  font-size: var(--fs-sm);
+  color: var(--text);
+  text-align: left;
+  padding: var(--sp-1) var(--sp-1h);
+  border-radius: var(--r-sm);
+}
+.row:hover {
+  background: var(--hover);
+}
+.row.sel {
+  background: var(--selected);
+}
+.kind {
+  flex: none;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+}
+.path {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+.vals {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+}
+.vals .old {
+  color: var(--danger);
+}
+.vals .new {
+  color: var(--success);
+}

@@ -15,15 +15,16 @@
   flex: none;
   height: var(--h-md);
   padding: 0 var(--sp-3);
-  border: 1px solid var(--border);
+  /* 系统按钮（SwiftUI .bordered）：没有实线边框，一圈细描边加底部阴影 */
+  border: 0;
   border-radius: var(--r-sm);
   background: var(--control);
+  box-shadow: var(--bezel);
   color: var(--text);
   font-size: var(--fs-md);
   line-height: 1;
   white-space: nowrap;
-  cursor: pointer;
-  transition: border-color var(--dur) var(--ease);
+  cursor: default;
 }
 /* 悬停 / 按下：在任意底色上叠一层，主按钮、淡强调按钮同样适用 */
 .btn:hover:not(:disabled) {
@@ -41,23 +42,24 @@
   padding: 0 var(--sp-2);
   font-size: var(--fs-sm);
 }
+/* .borderedProminent：强调色打底，顶部略亮，和系统默认按钮一个质感 */
 .btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: linear-gradient(color-mix(in srgb, var(--accent) 88%, #fff), var(--accent));
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--accent) 80%, #000), 0 0.5px 1px rgba(0, 0, 0, 0.2);
   color: var(--on-accent);
 }
 .btn.danger {
-  border-color: color-mix(in srgb, var(--danger) 50%, transparent);
   color: var(--danger);
 }
 .btn.tinted {
-  border-color: transparent;
   background: var(--selected);
+  box-shadow: none;
   color: var(--accent);
 }
+/* .borderless */
 .btn.plain {
-  border-color: transparent;
   background: none;
+  box-shadow: none;
 }
 .btn.icon {
   width: var(--h-md);
@@ -73,7 +75,7 @@
   background: none;
   padding: 0;
   color: var(--accent);
-  cursor: pointer;
+  cursor: default;
 }
 .link:hover {
   text-decoration: underline;
@@ -100,6 +102,33 @@
   border-color: var(--accent);
   box-shadow: var(--focus-ring);
 }
+/* 文本框：系统的 TextField 是白底（深色下是压暗的底），不跟着卡片的灰 */
+.input {
+  background: var(--field);
+  border-width: 0.5px;
+  border-color: var(--border-strong);
+}
+/* 下拉：系统的弹出按钮（Picker .menu）——按钮的质感，右端一个强调色小方块里上下两个箭头 */
+.select {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  padding: 0 calc(var(--sp-2) + 20px) 0 var(--sp-2);
+  background-color: var(--control);
+  /* 小方块连同箭头是一张图：圆角方块没法用渐变层画出来。
+     图里的颜色只能写死，取的就是 --accent 的两个值（浅色 / 深色各一张，见下） */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23007aff'/%3E%3Cpath d='M5.2 6.6 8 3.9l2.8 2.7M5.2 9.4 8 12.1l2.8-2.7' fill='none' stroke='white' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-size: 16px 16px;
+  background-position: right 4px center;
+  box-shadow: var(--bezel);
+  cursor: default;
+}
+@media (prefers-color-scheme: dark) {
+  .select {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%230a84ff'/%3E%3Cpath d='M5.2 6.6 8 3.9l2.8 2.7M5.2 9.4 8 12.1l2.8-2.7' fill='none' stroke='white' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  }
+}
 textarea.input {
   height: auto;
   padding: var(--sp-1h) var(--sp-2);
@@ -122,39 +151,73 @@ textarea.input {
   font-size: inherit;
   color: var(--text-secondary);
 }
-.check input {
-  accent-color: var(--accent);
+/* 复选框：系统的 Checkbox——14px 圆角方块，勾上后整块填强调色。
+   所有非开关的 checkbox 都走这里，不用各处再写 accent-color */
+input[type="checkbox"]:not(.switch) {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 14px;
+  height: 14px;
+  border-radius: 3.5px;
+  background: var(--field);
+  box-shadow: var(--bezel);
+  vertical-align: -2px;
+}
+input[type="checkbox"]:not(.switch):checked {
+  background: var(--accent);
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.12);
+}
+input[type="checkbox"]:not(.switch):checked::after {
+  content: "";
+  position: absolute;
+  left: 4.5px;
+  top: 1.5px;
+  width: 3.5px;
+  height: 7.5px;
+  border: solid #fff;
+  border-width: 0 1.8px 1.8px 0;
+  transform: rotate(42deg);
+}
+input[type="checkbox"]:not(.switch):disabled {
+  opacity: 0.45;
+}
+input[type="checkbox"]:not(.switch):focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
 }
 
 /* 开关 */
 .switch {
   appearance: none;
   flex: none;
-  width: 36px;
-  height: 20px;
+  /* 系统设置里的 Toggle：比网页常见的开关矮而短，轨道有一点内阴影 */
+  width: 32px;
+  height: 19px;
   border-radius: var(--r-full);
   background: var(--border-strong);
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.06), inset 0 1px 1.5px rgba(0, 0, 0, 0.1);
   position: relative;
-  cursor: pointer;
+  cursor: default;
   transition: background var(--dur) var(--ease);
 }
 .switch::after {
   content: "";
   position: absolute;
-  top: 2px;
-  left: 2px;
+  top: 1.5px;
+  left: 1.5px;
   width: 16px;
   height: 16px;
   border-radius: 50%;
   background: #fff;
-  box-shadow: var(--shadow-sm);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 1.5px 3px rgba(0, 0, 0, 0.22);
   transition: transform var(--dur) var(--ease);
 }
 .switch:checked {
   background: var(--accent);
 }
 .switch:checked::after {
-  transform: translateX(16px);
+  transform: translateX(13px);
 }
 
 .btn:focus-visible,
@@ -174,14 +237,15 @@ textarea.input {
   background: var(--hover);
 }
 .seg button {
-  height: calc(var(--h-sm) - 4px);
+  cursor: default;
+  height: calc(var(--h-sm) - 2px);
   padding: 0 var(--sp-3);
   border: 0;
   border-radius: var(--r-sm);
   background: none;
   color: var(--text-secondary);
   font-size: var(--fs-sm);
-  cursor: pointer;
+  cursor: default;
 }
 .seg button.on {
   background: var(--control-on);
@@ -200,7 +264,7 @@ textarea.input {
   background: none;
   color: var(--text-secondary);
   font-size: var(--fs-sm);
-  cursor: pointer;
+  cursor: default;
 }
 .pill:hover {
   background: var(--hover);
@@ -227,7 +291,7 @@ textarea.input {
   background: none;
   color: inherit;
   padding: 0 var(--sp-1);
-  cursor: pointer;
+  cursor: default;
 }
 
 .badge {
@@ -272,8 +336,57 @@ code,
   padding: 0 var(--sp-3);
   border-radius: var(--r-md);
 }
+/* SwiftUI List 的选中态：强调色实底、白字，里面的灰字和快捷键标一起反白 */
 .list-row.selected {
-  background: var(--selected);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.list-row.selected :is(.subtitle, .meta, .hint, .fresh) {
+  color: color-mix(in srgb, var(--on-accent) 78%, transparent);
+}
+.list-row.selected kbd {
+  background: color-mix(in srgb, var(--on-accent) 22%, transparent);
+  color: var(--on-accent);
+}
+
+/* 带两行文字的列表项：第一行名字、第二行灰色说明，右边跟按钮。
+   服务控制台、绕过签名这些「一行一个东西 + 几个操作」的列表都是这个样子，
+   以前各窗口把同一份 .row/.text/.name/.meta 抄了一遍 */
+.item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-md);
+}
+.item:hover {
+  background: var(--hover);
+}
+/* 一组 .item 装进一块白底分组里，和设置页的分组表单同一个样子 */
+.item-list {
+  padding: var(--sp-1);
+  border: 0.5px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+.item > .text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.item .name {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-md);
+}
+.item .meta {
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ===================== 栏 ===================== */
@@ -327,10 +440,32 @@ code,
 }
 
 /* ===================== 卡片 ===================== */
+/* SwiftUI Form(.grouped) 的分组框：比窗口底色亮一档，极细的描边，没有阴影 */
 .card {
-  border: 1px solid var(--border);
+  border: 0.5px solid var(--border);
   border-radius: var(--r-lg);
   background: var(--surface);
+}
+
+/* ===================== 窗口 ===================== */
+/* 工具窗口的外壳：撑满、纵向排、自己的底色。
+   每个工具窗口都要这三行，以前各写各的 */
+.window {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+/* 没有独立标题栏、内容直接铺在窗口里时用，省掉各处重写一遍的内边距和块间距 */
+.window.pad {
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+}
+/* 内容区：吃掉剩下的高度，自己滚 */
+.window > .body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 /* ===================== 浮层 ===================== */
@@ -358,7 +493,7 @@ code,
   color: var(--text);
   font-size: var(--fs-md);
   text-align: left;
-  cursor: pointer;
+  cursor: default;
 }
 .menu > button.active {
   background: var(--accent);
@@ -398,23 +533,29 @@ code,
   font-weight: var(--fw-semibold);
 }
 
-/* 轻提示 */
+/* 轻提示：成功一行就够；错误信息往往更长，给它换行的余地 */
 .toast {
   position: fixed;
   left: 50%;
   bottom: 40px;
   transform: translateX(-50%);
-  max-width: 80%;
+  max-width: min(80%, 520px);
   padding: var(--sp-2) var(--sp-4);
   border-radius: var(--r-md);
   background: var(--toast-bg);
   color: #fff;
   font-size: var(--fs-sm);
+  line-height: 1.5;
+  text-align: center;
   box-shadow: var(--shadow-md);
   pointer-events: none;
-  white-space: nowrap;
+  /* 最多三行，再长就省略——提示不该糊住半个窗口 */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .toast.error {
   background: color-mix(in srgb, var(--danger) 92%, #000);

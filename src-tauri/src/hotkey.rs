@@ -5,7 +5,10 @@ use crate::{
     modules::Registry,
     window,
 };
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Mutex,
+};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState};
 
@@ -57,7 +60,7 @@ fn dispatch(app: &AppHandle, action: &str) {
         return;
     }
     if let Err(e) = registry.execute(action, app) {
-        eprintln!("[hotkey] 执行 {action} 失败: {e}");
+        crate::log!("[hotkey] 执行 {action} 失败: {e}");
     }
 }
 
@@ -70,7 +73,19 @@ pub fn apply_all(app: &AppHandle) -> HashMap<String, String> {
     let mut errors = HashMap::new();
     bound.clear();
 
-    for (action, accel) in app.state::<ConfigStore>().get().hotkeys {
+    let registry = app.state::<Registry>();
+    let store = app.state::<ConfigStore>();
+    migrate_renamed(&store);
+    // 功能被删掉后，配置里可能还留着它的绑定。不清掉的话那个组合键会被白白占住：
+    // 注册得上、按下去却没有对应的命令可执行
+    let mut stale = Vec::new();
+
+    let cfg = store.get();
+    for (action, accel) in cfg.hotkeys.clone() {
+        if action != LAUNCHER_TOGGLE && !registry.has_command(&action) {
+            stale.push(action);
+            continue;
+        }
         let result = parse(&accel).and_then(|sc| {
             gs.register(sc)
                 .map(|_| sc)
@@ -81,13 +96,58 @@ pub fn apply_all(app: &AppHandle) -> HashMap<String, String> {
                 bound.insert(sc.id(), action);
             }
             Err(e) => {
-                eprintln!("[hotkey] {action} = {accel}: {e}");
+                crate::log!("[hotkey] {action} = {accel}: {e}");
                 errors.insert(action, e);
             }
         }
     }
     *state.errors.lock().unwrap() = errors.clone();
+    if !stale.is_empty() {
+        crate::log!("[hotkey] 清掉已失效的绑定: {}", stale.join(", "));
+        let _ = store.update(|c| {
+            for action in &stale {
+                c.hotkeys.remove(action);
+            }
+        });
+    }
     errors
+}
+
+/// 功能被拆出去、命令 ID 跟着变的，把用户配过的快捷键挪过去。
+///
+/// 不挪的话这些绑定会被下面的「清掉已失效的绑定」当成垃圾删掉，
+/// 用户配好的快捷键就这么无声无息地没了
+///
+/// 旧 ID → 新 ID
+const RENAMED: [(&str, &str); 2] = [
+    // 对比从 JSON 工具里拆成了独立的「文本对比」
+    ("json:diff", "diff:open"),
+    // 收藏从剪贴板里拆成了独立功能
+    ("clipboard:favorites", "fav:open"),
+];
+
+/// 这份配置里有哪些绑定需要搬家。新 ID 上已经有绑定了就不动——
+/// 用户后配的那个才是他现在想要的
+fn renamed_moves(hotkeys: &BTreeMap<String, String>) -> Vec<(&'static str, &'static str)> {
+    RENAMED
+        .into_iter()
+        .filter(|(old, new)| hotkeys.contains_key(*old) && !hotkeys.contains_key(*new))
+        .collect()
+}
+
+fn migrate_renamed(store: &ConfigStore) {
+    let moving = renamed_moves(&store.get().hotkeys);
+    if moving.is_empty() {
+        return;
+    }
+    let _ = store.update(|c| {
+        for (old, new) in &moving {
+            if let Some(accel) = c.hotkeys.remove(*old) {
+                crate::log!("[hotkey] {old} 已改名为 {new}，快捷键 {accel} 跟着搬过去");
+                c.hotkeys.insert(new.to_string(), accel);
+            }
+        }
+    });
 }
 
 /// 设置页录制快捷键期间暂停全部全局快捷键，否则按下已绑定的组合会被拦截
@@ -111,7 +171,7 @@ pub fn set(app: &AppHandle, action: &str, accel: Option<String>) -> Result<(), S
 
     if let Some(accel) = &accel {
         let id = parse(accel)?.id();
-        let conflict = store.get().hotkeys.into_iter().find(|(other, other_accel)| {
+        let conflict = store.get().hotkeys.clone().into_iter().find(|(other, other_accel)| {
             other != action && parse(other_accel).map(|s| s.id()).ok() == Some(id)
         });
         if let Some((other, _)) = conflict {
@@ -152,4 +212,26 @@ pub fn action_title(app: &AppHandle, action: &str) -> String {
         .find(|c| c.id == action)
         .map(|c| c.title)
         .unwrap_or_else(|| action.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    /// 功能拆分改了命令 ID，用户配过的快捷键要跟着搬，不能被当垃圾清掉
+    #[test]
+    fn renamed_bindings_move_to_the_new_id() {
+        let moves = renamed_moves(&map(&[("json:diff", "Alt+D"), ("clipboard:open", "Alt+C")]));
+        assert_eq!(moves, [("json:diff", "diff:open")]);
+
+        // 新 ID 上已经有绑定了就别覆盖——那是用户后来自己配的
+        assert!(renamed_moves(&map(&[("json:diff", "Alt+D"), ("diff:open", "Alt+X")])).is_empty());
+
+        // 没配过旧的自然什么都不用做
+        assert!(renamed_moves(&map(&[("clipboard:open", "Alt+C")])).is_empty());
+    }
 }

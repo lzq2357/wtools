@@ -1,13 +1,23 @@
 //! 剪贴板历史：后台轮询 changeCount 记录新内容；在搜索框的「剪贴板」视图中筛选、搜索、
 //! 多选粘贴、收藏打标签，并对单条记录执行字数统计 / OCR / 自定义操作。
 
-mod actions;
 pub mod commands;
+mod deliver;
+mod edit;
+mod entry;
+mod import;
 pub(crate) mod pasteboard;
+mod snippet;
 mod store;
 
-use super::{CommandDef, Module};
-use crate::{config::ConfigStore, window};
+pub use entry::ClipboardModule;
+pub(crate) use entry::{favorites_filter, parse_use, search_item, use_clip, SEARCH_HITS};
+use entry::{looks_like_pinyin, pinyin_rank, PINYIN_SCAN};
+pub use import::ImportResult;
+
+use crate::actions;
+use crate::config::{AppConfig, SearchScope};
+use crate::config::ConfigStore;
 use pasteboard::Content;
 use std::{
     hash::{Hash, Hasher},
@@ -18,13 +28,16 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use store::{Clip, Kind, NewClip, Store};
+use store::{Clip, Filter, Kind, NewClip, Store};
 use tauri::{
     http::{header, Request, Response, StatusCode},
     AppHandle, Emitter, Manager, UriSchemeContext, UriSchemeResponder, Wry,
 };
 
 pub const VIEW: &str = "clipboard";
+/// 收藏是单独一个视图：和历史用同一套列表组件，但只看收藏、按标签筛，
+/// 这样它能单独绑一个全局快捷键，不用先进历史再切栏
+pub const VIEW_FAVORITES: &str = "favorites";
 pub const SCHEME: &str = "wclip";
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 /// 自定义数据目录下实际使用的子目录名
@@ -47,6 +60,9 @@ pub struct ClipboardService {
     self_change: AtomicIsize,
     /// 连续粘贴多条期间暂停记录（毫秒时间戳）
     suppress_until: AtomicU64,
+    /// 剪贴板内容最后一次变化的时刻（毫秒时间戳，0 表示本次启动以来没变过）。
+    /// 搜索框据此判断「剪贴板里的东西还新鲜吗」，只对刚复制的内容给建议。
+    last_change: AtomicU64,
 }
 
 fn now_ms() -> u64 {
@@ -64,7 +80,7 @@ impl ClipboardService {
         let store = Store::open(&dir, synced)
             .or_else(|e| {
                 // 自定义目录不可用（如网盘未挂载）时退回默认目录，保证功能可用
-                eprintln!("[clipboard] 打开 {} 失败（{e}），改用默认目录", dir.display());
+                crate::log!("[clipboard] 打开 {} 失败（{e}），改用默认目录", dir.display());
                 Store::open(&default_dir, false)
             })
             .map_err(|e| format!("打开剪贴板数据库失败: {e}"))?;
@@ -73,6 +89,7 @@ impl ClipboardService {
             default_dir,
             self_change: AtomicIsize::new(-1),
             suppress_until: AtomicU64::new(0),
+            last_change: AtomicU64::new(0),
         }))
     }
 
@@ -90,12 +107,14 @@ impl ClipboardService {
                         continue;
                     }
                     last = cc;
+                    // 不管记不记历史、是不是自己写的，变化时刻都要记下来
+                    svc.last_change.store(now_ms(), Ordering::Relaxed);
                     if cc == svc.self_change.load(Ordering::Relaxed)
                         || now_ms() < svc.suppress_until.load(Ordering::Relaxed)
                     {
                         continue;
                     }
-                    let cfg = app.state::<ConfigStore>().get().clipboard;
+                    let cfg = app.state::<ConfigStore>().get().clipboard.clone();
                     if !cfg.enabled {
                         continue;
                     }
@@ -106,9 +125,9 @@ impl ClipboardService {
                     let Some(content) = pasteboard::read() else { continue };
                     match svc.save(&content, app_name.as_deref(), bundle.as_deref(), cfg.max_items, cfg.max_days) {
                         Ok(()) => {
-                            let _ = app.emit_to(window::LAUNCHER, "clipboard:changed", ());
+                            let _ = app.emit("clipboard:changed", ());
                         }
-                        Err(e) => eprintln!("[clipboard] 保存失败: {e}"),
+                        Err(e) => crate::log!("[clipboard] 保存失败: {e}"),
                     }
                 }
             })
@@ -156,6 +175,41 @@ impl ClipboardService {
         store.prune(max_items, max_days).map_err(|e| e.to_string())
     }
 
+    /// 查内容：先按原文走 SQL，没命中、而输入又像拼音时再用拼音筛一遍。
+    ///
+    /// 剪贴板页、收藏页、主搜索框都走这一条——三处各写一份迟早走样
+    pub fn search_clips(
+        &self,
+        query: &str,
+        filter: Filter,
+        tag: Option<&str>,
+        limit: u32,
+        hide_favorites: bool,
+        scope: SearchScope,
+    ) -> Result<Vec<Clip>, String> {
+        let mut db = self.store.lock().unwrap();
+        let hit = db
+            .list(query, filter, tag, limit, hide_favorites, scope)
+            .map_err(|e| e.to_string())?;
+        if !hit.is_empty() || !looks_like_pinyin(query) {
+            return Ok(hit);
+        }
+        // 拼音兜底要把候选捞回 Rust 里逐条打分，最吃亏的就是它——
+        // 范围配置在这里同样生效，取两者里小的那个
+        let pool = db
+            .list("", filter, tag, PINYIN_SCAN, hide_favorites, scope)
+            .map_err(|e| e.to_string())?;
+        Ok(pinyin_rank(query, pool, limit as usize))
+    }
+
+    /// 这次查询该用哪份范围配置：看收藏用收藏那份，其余用剪贴板那份
+    pub fn scope_of(cfg: &AppConfig, filter: Filter) -> SearchScope {
+        match filter {
+            Filter::Favorite => cfg.favorites.search_scope,
+            _ => cfg.clipboard.search_scope,
+        }
+    }
+
     fn get(&self, id: i64) -> Result<Clip, String> {
         self.store
             .lock()
@@ -191,16 +245,16 @@ impl ClipboardService {
         if text.trim().is_empty() {
             return;
         }
-        let cfg = app.state::<ConfigStore>().get().clipboard;
+        let cfg = app.state::<ConfigStore>().get().clipboard.clone();
         if !cfg.enabled {
             return;
         }
         let content = Content::Text(text.to_string());
         match self.save(&content, Some(source), None, cfg.max_items, cfg.max_days) {
             Ok(()) => {
-                let _ = app.emit_to(window::LAUNCHER, "clipboard:changed", ());
+                let _ = app.emit("clipboard:changed", ());
             }
-            Err(e) => eprintln!("[clipboard] 保存失败: {e}"),
+            Err(e) => crate::log!("[clipboard] 保存失败: {e}"),
         }
     }
 
@@ -208,117 +262,17 @@ impl ClipboardService {
     fn write(&self, content: &Content) -> Result<(), String> {
         let cc = pasteboard::write(content)?;
         self.self_change.store(cc, Ordering::Relaxed);
+        // 自己写的也算「刚复制」，否则刚复制完呼出搜索框反而没有建议
+        self.last_change.store(now_ms(), Ordering::Relaxed);
         Ok(())
     }
 
-    /// 复制或粘贴多条内容（按传入顺序）。
-    /// - 全是文本：用换行拼成一段；全是文件：合并为一次文件粘贴
-    /// - 含图片或类型混合：粘贴时逐条依次粘贴；仅复制时无法合并图片，返回错误
-    pub fn deliver(&self, app: &AppHandle, contents: Vec<Content>, paste: bool) -> Result<(), String> {
-        if contents.is_empty() {
-            return Err("没有选中内容".into());
+    /// 剪贴板内容距今多少毫秒；从没变过返回 None
+    pub fn age_ms(&self) -> Option<u64> {
+        match self.last_change.load(Ordering::Relaxed) {
+            0 => None,
+            t => Some(now_ms().saturating_sub(t)),
         }
-        let all_text = contents.iter().all(|c| matches!(c, Content::Text(_)));
-        let all_files = contents.iter().all(|c| matches!(c, Content::Files(_)));
-        let has_image = contents.iter().any(|c| matches!(c, Content::Image { .. }));
-
-        let plan: Vec<Content> = if contents.len() == 1 {
-            contents
-        } else if all_text {
-            let joined = contents
-                .iter()
-                .filter_map(|c| match c {
-                    Content::Text(t) => Some(t.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            vec![Content::Text(joined)]
-        } else if all_files {
-            vec![Content::Files(
-                contents
-                    .into_iter()
-                    .flat_map(|c| match c {
-                        Content::Files(f) => f,
-                        _ => Vec::new(),
-                    })
-                    .collect(),
-            )]
-        } else if paste {
-            contents
-        } else if !has_image {
-            // 文本与文件混合：文件以路径文本形式合并
-            let joined = contents
-                .iter()
-                .map(|c| match c {
-                    Content::Text(t) => t.clone(),
-                    Content::Files(f) => f.join("\n"),
-                    Content::Image { .. } => String::new(),
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            vec![Content::Text(joined)]
-        } else {
-            return Err("包含图片的多条内容无法一次复制，请改用粘贴（↩）".into());
-        };
-
-        if !paste {
-            self.write(&plan[0])?;
-            window::hide_launcher(app, true);
-            return Ok(());
-        }
-        if !pasteboard::is_trusted(false) {
-            // 弹出系统授权引导；本次只复制第一条
-            self.write(&plan[0])?;
-            pasteboard::is_trusted(true);
-            return Err("已复制。自动粘贴需要在「系统设置 → 隐私与安全性 → 辅助功能」中允许 wtools".into());
-        }
-        window::hide_launcher(app, true);
-        self.paste_sequence(plan, Duration::from_millis(180));
-        Ok(())
-    }
-
-    /// 在后台依次写入并发送 ⌘V（等焦点回到之前的应用后开始）
-    fn paste_sequence(&self, plan: Vec<Content>, initial_delay: Duration) {
-        let total_ms = initial_delay.as_millis() as u64 + plan.len() as u64 * 400 + 600;
-        self.suppress_until.store(now_ms() + total_ms, Ordering::Relaxed);
-        let first = plan.first().cloned();
-        if let Some(c) = &first {
-            let _ = self.write(c);
-        }
-        std::thread::spawn(move || {
-            std::thread::sleep(initial_delay);
-            for (i, c) in plan.iter().enumerate() {
-                if i > 0 {
-                    let _ = pasteboard::write(c);
-                    std::thread::sleep(Duration::from_millis(60));
-                }
-                pasteboard::post_cmd_v();
-                // 给目标应用时间读取剪贴板，再写入下一条
-                std::thread::sleep(Duration::from_millis(300));
-            }
-        });
-    }
-
-    /// 全局快捷键「粘贴第 N 条」：不打开搜索框，直接粘贴到当前应用
-    pub fn paste_nth(&self, n: u32) -> Result<(), String> {
-        let clip = self
-            .store
-            .lock()
-            .unwrap()
-            .nth(n)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("剪贴板历史不足 {n} 条"))?;
-        let content = self.content_of(&clip)?;
-        if !pasteboard::is_trusted(false) {
-            self.write(&content)?;
-            pasteboard::is_trusted(true);
-            return Err("需要辅助功能权限才能自动粘贴".into());
-        }
-        let _ = self.store.lock().unwrap().touch(clip.id);
-        // 等用户松开快捷键的修饰键，避免和 ⌘V 叠加
-        self.paste_sequence(vec![content], Duration::from_millis(120));
-        Ok(())
     }
 
     /// 切换数据目录；目标已有数据（如另一台电脑同步来的）则直接使用，否则复制现有数据过去
@@ -353,55 +307,17 @@ fn hash_of(prefix: &str, bytes: &[u8]) -> String {
     format!("{:016x}", h.finish())
 }
 
-// ---------------- 模块：搜索框入口与快捷键命令 ----------------
+/// 服务本体。模块的 `search()` 拿不到 AppHandle，而它要查的就是这个进程里
+/// 唯一的那份剪贴板库，所以启动时在这儿留一份引用（测试里没设，搜出来是空的）
+static SERVICE: std::sync::OnceLock<Arc<ClipboardService>> = std::sync::OnceLock::new();
 
-pub struct ClipboardModule;
+/// 启动时登记服务本体，供主搜索框查内容用
+pub fn register(svc: &Arc<ClipboardService>) {
+    let _ = SERVICE.set(svc.clone());
+}
 
-const PASTE_NTH: [&str; 9] = [
-    "paste-1", "paste-2", "paste-3", "paste-4", "paste-5", "paste-6", "paste-7", "paste-8", "paste-9",
-];
-const PASTE_NTH_TITLES: [&str; 9] = [
-    "粘贴第 1 条", "粘贴第 2 条", "粘贴第 3 条", "粘贴第 4 条", "粘贴第 5 条",
-    "粘贴第 6 条", "粘贴第 7 条", "粘贴第 8 条", "粘贴第 9 条",
-];
-
-impl Module for ClipboardModule {
-    fn id(&self) -> &'static str {
-        "clipboard"
-    }
-    fn name(&self) -> &'static str {
-        "剪贴板"
-    }
-    fn commands(&self) -> Vec<CommandDef> {
-        let mut v = vec![CommandDef {
-            key: "open",
-            title: "剪贴板历史",
-            subtitle: "浏览、搜索并粘贴复制过的内容",
-            icon: "📋",
-            keywords: &["clipboard", "history", "粘贴板", "复制历史"],
-            view: Some(VIEW),
-            hidden: false,
-        }];
-        for (key, title) in PASTE_NTH.iter().zip(PASTE_NTH_TITLES) {
-            v.push(CommandDef {
-                key,
-                title,
-                subtitle: "",
-                icon: "📋",
-                keywords: &[],
-                view: None,
-                hidden: true,
-            });
-        }
-        v
-    }
-    fn execute(&self, key: &str, app: &AppHandle) -> Result<(), String> {
-        if let Some(n) = key.strip_prefix("paste-").and_then(|n| n.parse::<u32>().ok()) {
-            return app.state::<Arc<ClipboardService>>().paste_nth(n);
-        }
-        window::show_launcher(app, VIEW);
-        Ok(())
-    }
+pub(crate) fn service() -> Option<&'static Arc<ClipboardService>> {
+    SERVICE.get()
 }
 
 /// `wclip://localhost/<hash>.png`：只允许访问 images 目录下的 PNG
@@ -434,3 +350,4 @@ pub fn handle_protocol(
         responder.respond(res.unwrap_or_else(|_| Response::new(Vec::new())));
     });
 }
+

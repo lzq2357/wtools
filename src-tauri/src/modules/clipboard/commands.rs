@@ -9,12 +9,12 @@ use super::{
     ClipboardService,
 };
 use crate::{
-    config::{ConfigStore, CustomAction},
+    config::{ActionOutput, ConfigStore, CustomAction, SearchScope},
     ocr::{self, OcrResult},
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 type Svc<'a> = State<'a, Arc<ClipboardService>>;
 
@@ -44,6 +44,10 @@ pub struct ClipItem {
     preview: String,
     /// 预览之外还有更多内容（展开时需请求全文）
     more: bool,
+    /// 自己起的名字，没起就是空串
+    name: String,
+    /// 粘贴前展开占位符
+    template: bool,
 }
 
 #[derive(Serialize)]
@@ -125,6 +129,8 @@ fn to_item(c: Clip) -> ClipItem {
         tags: c.tags,
         used_at: c.used_at,
         has_ocr: c.has_ocr,
+        name: c.name,
+        template: c.template,
     }
 }
 
@@ -135,21 +141,15 @@ pub fn clipboard_list(
     filter: Option<String>,
     tag: Option<String>,
     limit: Option<u32>,
+    store: State<'_, ConfigStore>,
     svc: Svc<'_>,
 ) -> Result<Vec<ClipItem>, String> {
     let filter = Filter::parse(filter.as_deref().unwrap_or("all"));
-    let clips = svc
-        .store
-        .lock()
-        .unwrap()
-        .list(&query, filter, tag.as_deref(), limit.unwrap_or(300).min(2000))
-        .map_err(|e| e.to_string())?;
+    let hide_favorites = store.get().favorites.hide_in_history;
+    let limit = limit.unwrap_or(300).min(2000);
+    let scope = ClipboardService::scope_of(&store.get(), filter);
+    let clips = svc.search_clips(&query, filter, tag.as_deref(), limit, hide_favorites, scope)?;
     Ok(clips.into_iter().map(to_item).collect())
-}
-
-#[tauri::command]
-pub fn clipboard_tags(svc: Svc<'_>) -> Result<Vec<String>, String> {
-    svc.store.lock().unwrap().tags().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -178,8 +178,11 @@ pub fn clipboard_detail(id: i64, svc: Svc<'_>) -> Result<ClipDetail, String> {
 #[tauri::command]
 pub fn clipboard_paste(ids: Vec<i64>, paste: bool, app: AppHandle, svc: Svc<'_>) -> Result<(), String> {
     let mut contents = Vec::with_capacity(ids.len());
+    let mut back = 0;
     for id in &ids {
-        contents.push(svc.content_of(&svc.get(*id)?)?);
+        let (content, b) = svc.render(&svc.get(*id)?)?;
+        contents.push(content);
+        back = b;
     }
     {
         let store = svc.store.lock().unwrap();
@@ -187,7 +190,25 @@ pub fn clipboard_paste(ids: Vec<i64>, paste: bool, app: AppHandle, svc: Svc<'_>)
             let _ = store.touch(*id);
         }
     }
-    svc.deliver(&app, contents, paste)
+    svc.deliver_at(&app, contents, paste, back)
+}
+
+/// 新建一条手写的收藏（`id` 为空）或修改已有的：名字、模板开关、文本正文
+#[tauri::command]
+pub fn favorites_save(
+    id: Option<i64>,
+    name: String,
+    text: Option<String>,
+    template: bool,
+    svc: Svc<'_>,
+) -> Result<i64, String> {
+    svc.save_snippet(id, &name, text.as_deref(), template)
+}
+
+/// 模板里能写哪些占位符，编辑框下面的说明用
+#[tauri::command]
+pub fn favorites_placeholders() -> Vec<(&'static str, &'static str)> {
+    super::snippet::PLACEHOLDERS.to_vec()
 }
 
 /// 粘贴或复制任意文本（OCR 选中的文字、操作的输出等），同时记入剪贴板历史
@@ -234,23 +255,30 @@ pub fn clipboard_clear(svc: Svc<'_>) -> Result<(), String> {
 pub async fn clipboard_ocr(id: i64, svc: Svc<'_>) -> Result<OcrResult, String> {
     let svc = svc.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let t = std::time::Instant::now();
         let clip = svc.get(id)?;
         if clip.kind != Kind::Image {
             return Err("只有图片可以识别文字".into());
         }
         if let Ok(Some(json)) = svc.store.lock().unwrap().ocr(id) {
             if let Ok(cached) = serde_json::from_str::<OcrResult>(&json) {
+                crate::log!("[ocr] 剪贴板 #{id}：用缓存，{:?}", t.elapsed());
                 return Ok(cached);
             }
         }
         let path = svc.image_path(&clip);
         if !path.exists() {
+            crate::log!("[ocr] 剪贴板 #{id}：图片文件丢了 {}", path.display());
             return Err("图片文件已丢失".into());
         }
-        let result = ocr::recognize_file(&path)?;
+        crate::log!("[ocr] 剪贴板 #{id}：开始识别 {}", clip.meta);
+        let result = ocr::recognize_file(&path).inspect_err(|e| {
+            crate::log!("[ocr] 剪贴板 #{id}：识别失败（{:?}）{e}", t.elapsed())
+        })?;
         if let Ok(json) = serde_json::to_string(&result) {
             let _ = svc.store.lock().unwrap().set_ocr(id, &json, &result.text());
         }
+        crate::log!("[ocr] 剪贴板 #{id}：识别出 {} 行，共 {:?}", result.lines.len(), t.elapsed());
         Ok(result)
     })
     .await
@@ -266,13 +294,7 @@ pub fn clipboard_reveal(id: i64, svc: Svc<'_>) -> Result<(), String> {
         Kind::Image => svc.image_path(&clip).to_string_lossy().into_owned(),
         Kind::Text => return Err("文本没有对应的文件".into()),
     };
-    std::process::Command::new("open")
-        .args(["-R", &path])
-        .spawn()
-        .map(|mut c| {
-            std::thread::spawn(move || c.wait());
-        })
-        .map_err(|e| e.to_string())
+    crate::mac::reveal(&path)
 }
 
 #[derive(Serialize)]
@@ -294,6 +316,7 @@ pub async fn clipboard_run_action(
         .state::<ConfigStore>()
         .get()
         .clipboard
+        .clone()
         .actions
         .into_iter()
         .find(|a| a.id == action_id)
@@ -324,20 +347,20 @@ pub async fn clipboard_run_action(
         };
         match actions::run(&action, &input)? {
             Outcome::Done => {
-                crate::window::hide_launcher(&app2, false);
+                crate::window::hide_launcher(&app2);
                 Ok(ActionResult { output: None, message: None })
             }
-            Outcome::Output(out) => match action.output.as_str() {
-                "copy" => {
+            Outcome::Output(out) => match action.output {
+                ActionOutput::Copy => {
                     svc.deliver(&app2, vec![Content::Text(out)], false)?;
                     Ok(ActionResult { output: None, message: None })
                 }
-                "paste" => {
+                ActionOutput::Paste => {
                     svc.deliver(&app2, vec![Content::Text(out)], true)?;
                     Ok(ActionResult { output: None, message: None })
                 }
-                "none" => Ok(ActionResult { output: None, message: Some("已执行".into()) }),
-                _ => Ok(ActionResult { output: Some(out), message: None }),
+                ActionOutput::None => Ok(ActionResult { output: None, message: Some("已执行".into()) }),
+                ActionOutput::Show => Ok(ActionResult { output: Some(out), message: None }),
             },
         }
     })
@@ -360,8 +383,6 @@ pub struct ClipboardSettings {
     max_items: u32,
     max_days: u32,
     actions: Vec<CustomAction>,
-    #[serde(default = "default_layout")]
-    layout: String,
     #[serde(default = "default_max_lines")]
     max_lines: u32,
     /// 只读：当前实际使用的数据目录
@@ -370,10 +391,8 @@ pub struct ClipboardSettings {
     /// 只读：是否为默认目录
     #[serde(default)]
     is_default_dir: bool,
-}
-
-fn default_layout() -> String {
-    "dual".into()
+    #[serde(default)]
+    search_scope: SearchScope,
 }
 
 fn default_max_lines() -> u32 {
@@ -382,16 +401,16 @@ fn default_max_lines() -> u32 {
 
 #[tauri::command]
 pub fn clipboard_get_settings(store: State<'_, ConfigStore>, svc: Svc<'_>) -> ClipboardSettings {
-    let c = store.get().clipboard;
+    let c = store.get().clipboard.clone();
     ClipboardSettings {
         enabled: c.enabled,
         max_items: c.max_items,
         max_days: c.max_days,
         actions: c.actions,
-        layout: c.layout,
         max_lines: c.max_lines,
         data_dir: svc.current_dir().to_string_lossy().into_owned(),
         is_default_dir: c.data_dir.is_none(),
+        search_scope: c.search_scope,
     }
 }
 
@@ -407,8 +426,87 @@ pub fn clipboard_set_settings(settings: ClipboardSettings, store: State<'_, Conf
         c.clipboard.max_items = settings.max_items.clamp(50, 100_000);
         c.clipboard.max_days = settings.max_days;
         c.clipboard.actions = settings.actions;
-        c.clipboard.layout = if settings.layout == "single" { "single".into() } else { "dual".into() };
         c.clipboard.max_lines = settings.max_lines.clamp(1, 20);
+        c.clipboard.search_scope = settings.search_scope;
+    })
+}
+
+// ---------------- 标签 ----------------
+
+#[derive(Serialize)]
+pub struct TagCount {
+    name: String,
+    count: usize,
+}
+
+/// 全部标签 + 各自多少条（设置页的标签管理用）
+#[tauri::command]
+pub fn clipboard_tag_counts(svc: Svc<'_>) -> Result<Vec<TagCount>, String> {
+    let list = svc.store.lock().unwrap().tag_counts().map_err(|e| e.to_string())?;
+    Ok(list.into_iter().map(|(name, count)| TagCount { name, count }).collect())
+}
+
+/// 改名（`to` 非空）或删除（`to` 为空）一个标签，返回改动的条数
+#[tauri::command]
+pub fn clipboard_rename_tag(
+    from: String,
+    to: Option<String>,
+    app: AppHandle,
+    svc: Svc<'_>,
+) -> Result<usize, String> {
+    let to = to.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    let n = svc
+        .store
+        .lock()
+        .unwrap()
+        .rename_tag(&from, to.as_deref())
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("clipboard:changed", ());
+    Ok(n)
+}
+
+// ---------------- 收藏的设置 ----------------
+
+#[derive(Serialize, Deserialize)]
+pub struct FavoritesSettings {
+    max_lines: u32,
+    hide_in_history: bool,
+    /// 只读：已收藏多少条
+    #[serde(default)]
+    count: usize,
+    /// 只读：一共多少个标签
+    #[serde(default)]
+    tags: usize,
+    #[serde(default)]
+    search_scope: SearchScope,
+}
+
+#[tauri::command]
+pub fn favorites_get_settings(store: State<'_, ConfigStore>, svc: Svc<'_>) -> FavoritesSettings {
+    let c = store.get().favorites.clone();
+    let mut s = svc.store.lock().unwrap();
+    FavoritesSettings {
+        max_lines: c.max_lines,
+        hide_in_history: c.hide_in_history,
+        // 这是「一共收藏了多少条」，和搜索范围无关，所以给 ALL
+        count: s
+            .list("", Filter::Favorite, None, 2000, false, SearchScope::ALL)
+            .map(|v| v.len())
+            .unwrap_or(0),
+        tags: s.tags().map(|v| v.len()).unwrap_or(0),
+        search_scope: c.search_scope,
+    }
+}
+
+#[tauri::command]
+pub fn favorites_set_settings(
+    settings: FavoritesSettings,
+    store: State<'_, ConfigStore>,
+) -> Result<(), String> {
+    store.update(|c| {
+        c.favorites.max_lines = settings.max_lines.clamp(1, 20);
+        c.favorites.hide_in_history = settings.hide_in_history;
+        c.favorites.search_scope = settings.search_scope;
     })
 }
 
@@ -416,21 +514,29 @@ pub fn clipboard_set_settings(settings: ClipboardSettings, store: State<'_, Conf
 #[tauri::command]
 pub async fn clipboard_choose_dir() -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let out = std::process::Command::new("osascript")
-            .args([
-                "-e",
-                r#"POSIX path of (choose folder with prompt "选择剪贴板数据目录（可选网盘目录，在多台电脑间同步）")"#,
-            ])
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Ok(None); // 用户取消
-        }
-        let path = String::from_utf8_lossy(&out.stdout).trim().trim_end_matches('/').to_string();
-        Ok((!path.is_empty()).then_some(path))
+        crate::mac::choose_folder("选择剪贴板数据目录（可选网盘目录，在多台电脑间同步）")
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// 批量收藏：一行一条，存进来并设为收藏、打上标签（标签留空就不打）
+#[tauri::command]
+pub async fn clipboard_bulk_favorite(
+    text: String,
+    tag: Option<String>,
+    app: AppHandle,
+    svc: Svc<'_>,
+) -> Result<super::ImportResult, String> {
+    let tag = tag.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    let svc = svc.inner().clone();
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        svc.import_lines(&text, tag.as_deref(), "批量收藏")
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit("clipboard:changed", ());
+    Ok(r)
 }
 
 /// 切换数据目录；`dir` 为 None 时恢复默认目录

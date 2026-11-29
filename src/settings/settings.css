@@ -15,8 +15,9 @@ body {
   flex-direction: column;
   gap: 2px;
   padding: var(--sp-4) var(--sp-2);
-  border-right: 1px solid var(--border);
-  background: var(--surface);
+  /* 系统设置的侧栏：和内容区同一块底、略深一点，靠一条细线分开，不是一块白板 */
+  border-right: 0.5px solid var(--border);
+  background: color-mix(in srgb, var(--bg) 94%, #000);
 }
 
 /* 侧栏导航：选中用实心强调色（与菜单一致） */
@@ -32,7 +33,7 @@ body {
   color: var(--text);
   font-size: var(--fs-md);
   text-align: left;
-  cursor: pointer;
+  cursor: default;
 }
 
 .sidebar button:hover {
@@ -60,7 +61,7 @@ header {
 }
 
 h1 {
-  font-size: var(--fs-2xl);
+  font-size: var(--fs-xl);
   font-weight: var(--fw-semibold);
 }
 
@@ -70,14 +71,16 @@ header p {
   font-size: var(--fs-md);
 }
 
-section + section {
+section + section,
+.note + section {
   margin-top: var(--sp-5);
 }
 
+/* 分组标题：SwiftUI Form 的 Section header——正文字号、加粗、正文色，不是灰色小字 */
 h2 {
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-medium);
-  color: var(--text-secondary);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
   margin: 0 0 var(--sp-2) var(--sp-1);
 }
 
@@ -86,12 +89,19 @@ h2 {
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-4);
-  min-height: 44px;
-  padding: var(--sp-1h) var(--sp-4);
+  min-height: 40px;
+  padding: var(--sp-1h) var(--sp-3);
+  position: relative;
 }
 
-.row + .row {
-  border-top: 1px solid var(--border);
+/* 行间分隔线从文字起点画到右边缘，左边不顶到框——系统分组表单都是这样缩进的 */
+.row + .row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: var(--sp-3);
+  right: 0;
+  border-top: 0.5px solid var(--border);
 }
 
 .row.sub {
@@ -136,6 +146,21 @@ code {
   gap: var(--sp-1h);
   flex: none;
 }
+
+/* 一行里右侧的下拉宽度统一。
+   不给的话宽度随内容走，「4 行」「1,000 条」「不限」三个框各一个宽度，
+   右边缘对齐了左边缘却参差不齐，一列扫下来很毛糙 */
+/* 一行右端的下拉统一宽度：按内容各长各的，上下几行排在一起右边齐、左边参差，
+   看着就是没对齐。选项文字都短，这个宽度装得下；万一超了就省略 */
+.row > .select {
+  flex: none;
+  width: 136px;
+  text-overflow: ellipsis;
+}
+
+/* 设置页的按钮配色只有三种，别处不要再发明：
+   .primary = 这一屏的新增 / 保存动作；ConfirmButton = 删除、清空这类撤不回的；
+   其余一律默认灰。以前「添加私钥」在空列表里是蓝的、有列表时又是灰的 */
 
 /* 自定义操作编辑器 */
 .editor {
@@ -248,7 +273,7 @@ input[type="color"] {
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
   background: none;
-  cursor: pointer;
+  cursor: default;
 }
 
 .banner {

@@ -152,16 +152,27 @@ impl Capture {
             };
             let (w, h) = (self.width, self.height);
             let mut out = vec![0u8; w * h * 4];
-            for y in 0..h {
-                let row = &src[y * bpr..y * bpr + w * 4];
-                let dst = &mut out[y * w * 4..(y + 1) * w * 4];
-                for (s, d) in row.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
-                    d[0] = s[r];
-                    d[1] = s[g];
-                    d[2] = s[b];
-                    d[3] = 255;
+            // 2880×1800 是 20 MB 的逐字节搬运，单线程实测 105ms——按快捷键到画面出来
+            // 的时间里这是最大的一块。按行切给几个线程，一人一段互不重叠
+            let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
+            let rows_per = h.div_ceil(threads);
+            std::thread::scope(|scope| {
+                for (i, dst) in out.chunks_mut(rows_per * w * 4).enumerate() {
+                    let y0 = i * rows_per;
+                    scope.spawn(move || {
+                        for (dy, drow) in dst.chunks_exact_mut(w * 4).enumerate() {
+                            let y = y0 + dy;
+                            let row = &src[y * bpr..y * bpr + w * 4];
+                            for (s, d) in row.chunks_exact(4).zip(drow.chunks_exact_mut(4)) {
+                                d[0] = s[r];
+                                d[1] = s[g];
+                                d[2] = s[b];
+                                d[3] = 255;
+                            }
+                        }
+                    });
                 }
-            }
+            });
             CFRelease(data);
             Ok(out)
         }
@@ -263,11 +274,21 @@ mod tests {
     fn real_capture() {
         let d = display_under_cursor();
         println!("显示器 {:?} 权限 {}", d.bounds, has_permission());
-        let t = std::time::Instant::now();
+        // 连抓几次：第一次含预热，稳态才是按快捷键时的真实耗时
+        for i in 1..=3 {
+            let t = std::time::Instant::now();
+            let c = Capture::display(&d).unwrap();
+            let grab = t.elapsed();
+            let px = c.rgba().unwrap();
+            println!(
+                "第 {i} 次 {}x{}：截屏 {grab:?}，转 RGBA 再 {:?}，共 {} MB",
+                c.width,
+                c.height,
+                t.elapsed() - grab,
+                px.len() / 1_000_000
+            );
+        }
         let c = Capture::display(&d).unwrap();
-        let t1 = t.elapsed();
-        let px = c.rgba().unwrap();
-        println!("{}x{} 截图 {t1:?}，转 RGBA 共 {:?}，{} MB", c.width, c.height, t.elapsed(), px.len() / 1_000_000);
         let wins = windows_on(&d);
         println!("窗口 {} 个，前 5 个：{:?}", wins.len(), &wins[..wins.len().min(5)]);
         let png = c.crop_png(0.0, 0.0, 200.0, 100.0).unwrap();

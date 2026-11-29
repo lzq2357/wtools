@@ -19,6 +19,23 @@ pub struct Usage {
     records: Mutex<HashMap<String, Record>>,
 }
 
+/// 最多记多少条。应用卸载、插件删除、书签换地方之后，老 ID 会一直躺在文件里；
+/// 超出就把最久没用过的丢掉——排序只看最近用过的那些，留着也没用
+const MAX_RECORDS: usize = 800;
+
+/// 超过上限时，把最久没用过的那些删掉（留 MAX_RECORDS 条）
+fn prune(records: &mut HashMap<String, Record>) {
+    if records.len() <= MAX_RECORDS {
+        return;
+    }
+    let mut by_recency: Vec<(String, u64)> =
+        records.iter().map(|(k, v)| (k.clone(), v.last)).collect();
+    by_recency.sort_by_key(|(_, last)| std::cmp::Reverse(*last));
+    for (id, _) in by_recency.into_iter().skip(MAX_RECORDS) {
+        records.remove(&id);
+    }
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -43,6 +60,7 @@ impl Usage {
             let e = r.entry(id.to_string()).or_default();
             e.count = e.count.saturating_add(1);
             e.last = now();
+            prune(&mut r);
             serde_json::to_string(&*r).ok()
         };
         // 落盘放到后台，不拖慢执行
@@ -60,6 +78,12 @@ impl Usage {
         }
     }
 
+    /// 条数超了就按「最近用过」淘汰
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.records.lock().unwrap().len()
+    }
+
     /// 排序加分：次数取对数（避免常用项永远霸榜），最近 3 天用过的再额外加分
     pub fn boost(&self, id: &str) -> u32 {
         let r = self.records.lock().unwrap();
@@ -72,5 +96,23 @@ impl Usage {
             _ => 0,
         };
         freq + recent
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_are_capped() {
+        let path = std::env::temp_dir().join("wtools-usage-test").join("usage.json");
+        let _ = std::fs::remove_file(&path);
+        let u = Usage::load(path);
+        for i in 0..MAX_RECORDS + 50 {
+            u.record(&format!("codec:copy-{i}"));
+        }
+        assert_eq!(u.len(), MAX_RECORDS);
+        // 最后记的那条一定还在
+        assert!(u.boost(&format!("codec:copy-{}", MAX_RECORDS + 49)) > 0);
     }
 }

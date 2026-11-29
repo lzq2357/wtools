@@ -88,6 +88,48 @@ pub fn read() -> Option<Content> {
     })
 }
 
+/// 只看类型、不解码图片的轻量读取结果
+#[derive(Debug, Clone)]
+pub enum Peek {
+    Text(String),
+    Image,
+    Files(Vec<String>),
+}
+
+/// 探一眼剪贴板里是什么。与 [`read`] 的优先级一致，但图片只报类型不取数据——
+/// 解码 + 重新编码 PNG 很贵，呼出搜索框这种高频路径不能走那条线。
+pub fn peek() -> Option<Peek> {
+    autoreleasepool(|_| {
+        let pb = NSPasteboard::generalPasteboard();
+        let types: Vec<String> = pb.types()?.iter().map(|t| t.to_string()).collect();
+        if types.iter().any(|t| SKIP_TYPES.contains(&t.as_str())) {
+            return None;
+        }
+        let has = |t: &NSString| types.iter().any(|x| *x == t.to_string());
+
+        if has(unsafe { NSPasteboardTypeFileURL }) {
+            let files: Vec<String> = pb
+                .pasteboardItems()?
+                .iter()
+                .filter_map(|item| item.stringForType(unsafe { NSPasteboardTypeFileURL }))
+                .filter_map(|url| NSURL::URLWithString(&url))
+                .filter_map(|url| url.path().map(|p| p.to_string()))
+                .collect();
+            if !files.is_empty() {
+                return Some(Peek::Files(files));
+            }
+        }
+        if has(unsafe { NSPasteboardTypeString }) {
+            let s = pb.stringForType(unsafe { NSPasteboardTypeString })?.to_string();
+            if s.trim().is_empty() || s.len() > MAX_TEXT_BYTES {
+                return None;
+            }
+            return Some(Peek::Text(s));
+        }
+        (has(unsafe { NSPasteboardTypePNG }) || has(unsafe { NSPasteboardTypeTIFF })).then_some(Peek::Image)
+    })
+}
+
 /// 写入剪贴板，返回写入后的 changeCount（监听线程据此跳过自己写入的变化）
 pub fn write(content: &Content) -> Result<isize, String> {
     autoreleasepool(|_| {
@@ -208,16 +250,31 @@ pub fn is_trusted(prompt: bool) -> bool {
 pub fn post_cmd_v() {
     const KEY_V: u16 = 9;
     const FLAG_COMMAND: u64 = 0x0010_0000;
+    post_key(KEY_V, FLAG_COMMAND);
+}
+
+/// 光标往左挪 `n` 格：模板里写了 `{cursor}` 时，粘贴完用它回到那个位置。
+/// 每下之间歇一小会儿，一口气灌进去有的应用会丢键
+pub fn post_left(n: usize) {
+    const KEY_LEFT: u16 = 123;
+    for _ in 0..n {
+        post_key(KEY_LEFT, 0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// 向当前前台应用发一次按键（按下 + 抬起）
+fn post_key(key: u16, flags: u64) {
     const HID_SYSTEM_STATE: i32 = 1;
     const HID_EVENT_TAP: u32 = 0;
     unsafe {
         let src = CGEventSourceCreate(HID_SYSTEM_STATE);
         for down in [true, false] {
-            let ev = CGEventCreateKeyboardEvent(src, KEY_V, down);
+            let ev = CGEventCreateKeyboardEvent(src, key, down);
             if ev.is_null() {
                 continue;
             }
-            CGEventSetFlags(ev, FLAG_COMMAND);
+            CGEventSetFlags(ev, flags);
             CGEventPost(HID_EVENT_TAP, ev);
             CFRelease(ev);
         }

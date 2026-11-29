@@ -3,7 +3,11 @@
 html,
 body {
   overflow: hidden;
-  background: #000;
+  /* 透明：图画上来之前遮罩已经盖住屏幕了，这时候得让底下的画面透出来，
+     不然就是一整块黑屏闪一下 */
+  background: transparent;
+  /* 光标先变成十字，让人知道「截图模式已经进来了」 */
+  cursor: crosshair;
 }
 
 .root {
@@ -177,7 +181,7 @@ canvas.layer {
   border-radius: var(--r-sm);
   background: none;
   color: var(--text);
-  cursor: pointer;
+  cursor: default;
 }
 .toolbar button:hover:not(:disabled) {
   background: var(--hover);

@@ -115,7 +115,7 @@ pub fn apply(app: &AppHandle, cfg: &SwitcherConfig) {
     match tap::spawn("switcher", mask, on_event) {
         Ok(t) => *TAP.lock().unwrap() = Some(t),
         Err(e) => {
-            eprintln!("[switcher] {e}");
+            crate::log!("[switcher] {e}");
             *ERROR.lock().unwrap() = Some(e);
             return;
         }

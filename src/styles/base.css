@@ -13,28 +13,30 @@
   --on-accent: #ffffff;
 
   /* ---- 颜色：表面（由底到顶） ---- */
-  --bg: #f5f5f7; /* 窗口底色、侧栏外区域、状态栏 */
+  --bg: #ececec; /* 窗口底色（系统 windowBackground）、状态栏 */
   --surface: #ffffff; /* 卡片、编辑区、弹出层 */
-  --surface-2: #f5f5f7; /* 卡片内的输入框、次级块 */
+  --surface-2: #f2f2f2; /* 卡片内的输入框、次级块 */
   --floating: rgba(246, 246, 248, 0.72); /* 半透明浮层（启动器、窗口切换，配合系统毛玻璃） */
   --scrim: rgba(0, 0, 0, 0.18); /* 弹窗背后的遮罩 */
   --toast-bg: rgba(30, 30, 32, 0.9);
   --control: #ffffff; /* 按钮底色 */
+  --field: #ffffff; /* 文本框底色 */
   --control-on: #ffffff; /* 分段控件选中块 */
 
   /* ---- 颜色：线与状态 ---- */
-  --border: rgba(0, 0, 0, 0.08);
+  --border: rgba(0, 0, 0, 0.1); /* 系统 separator */
   --border-strong: rgba(0, 0, 0, 0.16);
   --hover: rgba(0, 0, 0, 0.05);
   --pressed: rgba(0, 0, 0, 0.09);
-  --selected: rgba(0, 102, 255, 0.14); /* 列表选中（淡色） */
+  --selected: rgba(0, 122, 255, 0.14); /* 列表选中（淡色，非焦点列表用） */
 
   /* ---- 颜色：语义 ---- */
-  --accent: #0a66ff;
-  --danger: #d70015;
-  --success: #1a7f37;
-  --warning: #9a6700;
-  --star: #f5a623;
+  /* 系统色（NSColor.system*）：和原生控件摆在一起不会差一个色号 */
+  --accent: #007aff;
+  --danger: #ff3b30;
+  --success: #28a745;
+  --warning: #b25000;
+  --star: #ff9f0a;
 
   /* ---- 字体 ---- */
   --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
@@ -61,22 +63,24 @@
   --r-xs: 4px; /* 徽标、快捷键、色块 */
   --r-sm: 6px; /* 按钮、输入框、菜单项、工具按钮 */
   --r-md: 8px; /* 列表行、提示条、小面板 */
-  --r-lg: 12px; /* 卡片、窗口、浮层、弹窗 */
+  --r-lg: 10px; /* 分组表单、卡片、浮层、弹窗（SwiftUI 分组框的圆角） */
   --r-full: 999px; /* 胶囊、圆点 */
 
   /* ---- 控件高度 ---- */
-  --h-sm: 24px; /* 紧凑：工具栏、分段、筛选胶囊 */
-  --h-md: 28px; /* 默认：按钮、下拉、输入框 */
+  --h-sm: 22px; /* 紧凑：工具栏、分段、筛选胶囊（系统 regular 控件高度） */
+  --h-md: 24px; /* 默认：按钮、下拉、输入框 */
   --h-lg: 32px; /* 弹窗里的输入框 */
   --h-bar: 40px; /* 标题栏、工具栏 */
   --h-status: 32px; /* 底部状态栏 / 快捷键提示栏 */
-  --h-search: 56px; /* 启动器搜索栏 */
+  --h-search: 64px; /* 启动器搜索栏 */
 
   /* ---- 阴影 ---- */
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.12); /* 分段选中块、开关圆钮 */
+  --shadow-sm: 0 0.5px 1.5px rgba(0, 0, 0, 0.2); /* 分段选中块、开关圆钮 */
+  /* 系统按钮的立体感：一圈极细的描边 + 底部一点阴影，没有实线边框 */
+  --bezel: 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 0.5px 1px rgba(0, 0, 0, 0.16);
   --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.18); /* 菜单、工具条、提示 */
   --shadow-lg: 0 16px 48px rgba(0, 0, 0, 0.28); /* 弹窗、面板 */
-  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  --focus-ring: 0 0 0 3.5px color-mix(in srgb, var(--accent) 45%, transparent); /* 系统焦点环更实 */
 
   /* ---- 动效 ---- */
   --dur: 0.15s;
@@ -95,28 +99,30 @@
     --text-secondary: #a1a1a6;
     --text-tertiary: #6e6e73;
 
-    --bg: #161618;
-    --surface: #1e1e20;
-    --surface-2: #2a2a2d;
+    --bg: #1e1e1e;
+    --surface: #2a2a2c;
+    --surface-2: #363638;
     --floating: rgba(30, 30, 32, 0.6);
     --scrim: rgba(0, 0, 0, 0.4);
     --toast-bg: rgba(60, 60, 64, 0.95);
-    --control: rgba(255, 255, 255, 0.1);
+    --control: rgba(255, 255, 255, 0.14);
+    --field: rgba(255, 255, 255, 0.06);
     --control-on: rgba(255, 255, 255, 0.2);
 
     --border: rgba(255, 255, 255, 0.1);
     --border-strong: rgba(255, 255, 255, 0.2);
     --hover: rgba(255, 255, 255, 0.06);
     --pressed: rgba(255, 255, 255, 0.1);
-    --selected: rgba(64, 140, 255, 0.28);
+    --selected: rgba(10, 132, 255, 0.3);
 
-    --accent: #4c94ff;
-    --danger: #ff6961;
-    --success: #3fb950;
-    --warning: #d29922;
-    --star: #ffc24b;
+    --accent: #0a84ff;
+    --danger: #ff453a;
+    --success: #32d74b;
+    --warning: #ff9f0a;
+    --star: #ffd60a;
 
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --bezel: 0 0 0 0.5px rgba(255, 255, 255, 0.12), inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
     --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.4);
     --shadow-lg: 0 16px 48px rgba(0, 0, 0, 0.55);
   }

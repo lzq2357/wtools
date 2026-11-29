@@ -86,7 +86,7 @@ pub fn apply(cfg: &ScrollConfig) {
     match tap::spawn("scroll", 1 << tap::EV_SCROLL, on_event) {
         Ok(t) => *TAP.lock().unwrap() = Some(t),
         Err(e) => {
-            eprintln!("[scroll] {e}");
+            crate::log!("[scroll] {e}");
             *ERROR.lock().unwrap() = Some(e);
         }
     }

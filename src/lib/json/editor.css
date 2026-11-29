@@ -1,0 +1,90 @@
+/* CodeMirror 工具窗口的共用外壳：配色变量、窗口骨架、工具栏、编辑器区域。
+   JSON 格式化和文本对比两个窗口都从这里起步 */
+
+:root {
+  --j-key: #a3158f;
+  --j-str: #1a7f37;
+  --j-num: #0550ae;
+  --j-kw: #cf222e;
+  --j-active-line: rgba(0, 0, 0, 0.035);
+  --j-selection: color-mix(in srgb, var(--accent) 22%, transparent);
+  --j-match: color-mix(in srgb, var(--accent) 13%, transparent);
+  --j-add-bg: rgba(26, 127, 55, 0.12);
+  --j-add-text: rgba(26, 127, 55, 0.3);
+  --j-del-bg: rgba(207, 34, 46, 0.1);
+  --j-del-text: rgba(207, 34, 46, 0.28);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --j-key: #e38ad6;
+    --j-str: #7ee08f;
+    --j-num: #79b8ff;
+    --j-kw: #ff8b85;
+    --j-active-line: rgba(255, 255, 255, 0.04);
+    --j-selection: color-mix(in srgb, var(--accent) 38%, transparent);
+    --j-match: color-mix(in srgb, var(--accent) 22%, transparent);
+    --j-add-bg: rgba(63, 185, 80, 0.14);
+    --j-add-text: rgba(63, 185, 80, 0.35);
+    --j-del-bg: rgba(248, 81, 73, 0.13);
+    --j-del-text: rgba(248, 81, 73, 0.35);
+  }
+}
+
+body {
+  background: var(--surface);
+}
+
+.app {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 顶部标题栏、工具栏：外观来自 components.css 的 .bar */
+header.bar {
+  background: var(--bg);
+}
+
+main {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+.pane {
+  position: absolute;
+  inset: 0;
+}
+.pane.hidden {
+  display: none;
+}
+
+.tab {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.toolbar {
+  background: var(--bg);
+  flex-wrap: wrap;
+  gap: var(--sp-1h);
+  font-size: var(--fs-sm);
+}
+
+.editor {
+  flex: 1;
+  min-height: 0;
+}
+
+.status {
+  gap: var(--sp-1h);
+  padding: 0 var(--sp-3);
+  background: var(--bg);
+}
+.status .link {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+

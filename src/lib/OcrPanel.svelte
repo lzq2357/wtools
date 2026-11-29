@@ -386,7 +386,7 @@
     background: none;
     color: var(--text-secondary);
     font-size: var(--fs-xs);
-    cursor: pointer;
+    cursor: default;
     border-radius: var(--r-xs);
   }
 
@@ -408,7 +408,7 @@
     background: var(--surface);
     color: var(--text);
     font-size: var(--fs-md);
-    cursor: pointer;
+    cursor: default;
     white-space: pre;
   }
 
