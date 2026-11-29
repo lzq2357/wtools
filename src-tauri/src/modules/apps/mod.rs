@@ -1,5 +1,6 @@
 //! 应用搜索：扫描 .app、解析本地化名称（中文名）、拼音匹配，目录变化时自动重建索引
 
+use crate::config::AppConfig;
 use super::{Item, Module};
 use crate::matcher::{FuzzyMatcher, Haystack, Query};
 use notify::{RecursiveMode, Watcher};
@@ -277,7 +278,7 @@ impl Module for Apps {
         "应用"
     }
 
-    fn search(&self, query: &Query, m: &mut FuzzyMatcher) -> Vec<Item> {
+    fn search(&self, query: &Query, m: &mut FuzzyMatcher, _cfg: &AppConfig) -> Vec<Item> {
         let home = std::env::var("HOME").unwrap_or_default();
         self.snapshot()
             .iter()

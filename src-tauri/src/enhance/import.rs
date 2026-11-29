@@ -55,7 +55,15 @@ pub fn import(feature: &str, cfg: &mut EnhanceConfig) -> Result<String, String> 
             c.cpu = on("CPU_state");
             c.memory = on("RAM_state");
             c.disk = on("Disk_state");
-            Ok(format!("已导入：显示 {}", [("CPU", c.cpu), ("内存", c.memory), ("磁盘", c.disk)].iter().filter(|x| x.1).map(|x| x.0).collect::<Vec<_>>().join("、")))
+            c.net = on("Network_state");
+            c.fan = on("Fans_state");
+            let shown = [("CPU", c.cpu), ("内存", c.memory), ("磁盘", c.disk), ("网速", c.net), ("风扇", c.fan)]
+                .iter()
+                .filter(|x| x.1)
+                .map(|x| x.0)
+                .collect::<Vec<_>>()
+                .join("、");
+            Ok(format!("已导入：显示 {shown}"))
         }
         "scroll" => {
             let d = defaults("com.caldis.Mos").ok_or("没有找到 Mos 的设置")?;

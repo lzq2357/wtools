@@ -37,14 +37,19 @@ class Fail {
 const STRICT_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 const LOOSE_NUMBER = /[+-]?(?:0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/y;
 const IDENT = /[A-Za-z_$][\w$]*/y;
+/** Java toString 的类名，可以带包名：com.example.Money{...} */
+const CLASS_NAME = /[A-Za-z_][\w.$]*/y;
 
 class Parser {
   s: string;
   i = 0;
   fixes = new Set<string>();
+  /** Java toString 的裸值模式：没加引号的词按字符串处理，而不是报错 */
+  bare = false;
 
-  constructor(s: string) {
+  constructor(s: string, bare = false) {
     this.s = s;
+    this.bare = bare;
   }
 
   fail(message: string, at = this.i): never {
@@ -85,7 +90,10 @@ class Parser {
     if (c === 91) return this.array();
     if (c === 34 || c === 39) return { t: "str", v: this.string() };
     if (c === 45 || c === 43 || c === 46 || (c >= 48 && c <= 57)) return this.number();
-    if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36) return this.ident();
+    if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36) {
+      const obj = this.javaToString();
+      return obj ?? this.ident();
+    }
     this.fail(this.found());
   }
 
@@ -113,9 +121,18 @@ class Parser {
         this.fixes.add("未加引号的键");
       }
       this.ws();
-      if (s.charCodeAt(this.i) !== 58) this.fail(`属性名后需要冒号，${this.found()}`);
-      this.i++;
-      e.push([key, this.value()]);
+      const sep = s.charCodeAt(this.i);
+      if (sep === 58) {
+        this.i++;
+        e.push([key, this.value()]);
+      } else if (sep === 61) {
+        // Java toString 的 key=value：值没有引号，读到同层的逗号或右括号为止
+        this.i++;
+        this.fixes.add("Java toString");
+        e.push([key, this.rawValue()]);
+      } else {
+        this.fail(`属性名后需要冒号，${this.found()}`);
+      }
       this.ws();
       const d = s.charCodeAt(this.i);
       if (d === 44) {
@@ -226,6 +243,51 @@ class Parser {
     return { t: "num", v: normalizeNumber(raw) };
   }
 
+  /** `类名{...}`（Java toString）→ 按对象解析；不是这个形状则原地不动返回 null */
+  javaToString(): JNode | null {
+    const s = this.s;
+    const save = this.i;
+    CLASS_NAME.lastIndex = this.i;
+    const m = CLASS_NAME.exec(s);
+    if (!m) return null;
+    let j = this.i + m[0].length;
+    while (j < s.length && /\s/.test(s[j])) j++;
+    if (s.charCodeAt(j) !== 123) {
+      this.i = save;
+      return null;
+    }
+    this.i = j;
+    this.fixes.add("Java toString");
+    return this.object();
+  }
+
+  /** `=` 后面的裸值：读到同层的 `,` `}` `]` 为止，再按形状判断类型 */
+  rawValue(): JNode {
+    const s = this.s;
+    this.ws();
+    const start = this.i;
+    let depth = 0;
+    let quote = 0;
+    while (this.i < s.length) {
+      const c = s.charCodeAt(this.i);
+      if (quote) {
+        if (c === 92) this.i++;
+        else if (c === quote) quote = 0;
+      } else if (c === 34 || c === 39) {
+        quote = c;
+      } else if (c === 123 || c === 91) {
+        depth++;
+      } else if (c === 125 || c === 93) {
+        if (depth === 0) break;
+        depth--;
+      } else if (c === 44 && depth === 0) {
+        break;
+      }
+      this.i++;
+    }
+    return classifyRaw(s.slice(start, this.i).trim(), this.fixes);
+  }
+
   ident(): JNode {
     IDENT.lastIndex = this.i;
     const word = IDENT.exec(this.s)![0];
@@ -241,8 +303,30 @@ class Parser {
       case "undefined": this.fixes.add("undefined 改为 null"); return { t: "null" };
       case "NaN": case "Infinity": this.fail(`JSON 不支持 ${word}`, at);
     }
+    if (this.bare) return { t: "str", v: word };
     this.fail(`无法识别的内容 "${word}"（字符串需要加引号）`, at);
   }
+}
+
+/**
+ * 裸值分类：能当成 JSON 值完整解析就按解析结果（数字、布尔、null、嵌套对象、
+ * 嵌套的 Java toString），否则整段当字符串（如 `CNY`、`2026-07-07 17:53:01`）
+ */
+function classifyRaw(raw: string, fixes: Set<string>): JNode {
+  if (!raw) return { t: "str", v: "" };
+  try {
+    const p = new Parser(raw, true);
+    p.ws();
+    const node = p.value();
+    p.ws();
+    if (p.i >= raw.length) {
+      for (const f of p.fixes) fixes.add(f);
+      return node;
+    }
+  } catch {
+    /* 解析不了就是普通字符串 */
+  }
+  return { t: "str", v: raw };
 }
 
 function normalizeNumber(raw: string): string {
@@ -294,6 +378,10 @@ const looksLikeJson = (s: string) => {
   const t = s.trim();
   return (t[0] === "{" && t.at(-1) === "}") || (t[0] === "[" && t.at(-1) === "]");
 };
+
+/** `Money{currency=CNY, amount=1}`、`com.example.Order{id=1}`：Java 对象打印出来的样子 */
+const JAVA_TO_STRING = /^[A-Za-z_][\w.$]*\{[\s\S]*\}$/;
+const looksLikeJavaToString = (s: string) => JAVA_TO_STRING.test(s.trim());
 
 /**
  * 格式化时用的解析：除了宽松解析，还自动处理被转义过的 JSON
@@ -421,7 +509,7 @@ export function expandNested(node: JNode): { node: JNode; count: number } {
       case "obj": return { t: "obj", e: n.e.map(([k, v]) => [k, walk(v)]) };
       case "arr": return { t: "arr", v: n.v.map(walk) };
       case "str": {
-        if (!looksLikeJson(n.v)) return n;
+        if (!looksLikeJson(n.v) && !looksLikeJavaToString(n.v)) return n;
         const r = parse(n.v);
         if (!r.ok) return n;
         count++;
@@ -431,6 +519,72 @@ export function expandNested(node: JNode): { node: JNode; count: number } {
     }
   };
   return { node: walk(node), count };
+}
+
+// ---------- 业务约定转换（自 ztools「开发工具箱」迁移） ----------
+
+/** 字段名以 Timestamp 结尾，或就叫 paymentInitiateTime */
+const TIME_KEY = /Timestamp$/;
+const isTimeKey = (k: string) => k === "paymentInitiateTime" || TIME_KEY.test(k);
+const DATETIME = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?$/;
+
+/** 业务语义是 Map<String,String> 的扩展字段：对象型的值应该是一段 JSON 文本 */
+const EXT_MAP_KEYS = new Set(["additionalInfo", "exts", "extMap"]);
+
+export interface ConventionOptions {
+  /** 把 *Timestamp 字段的日期时间字符串转成毫秒时间戳 */
+  timestamps?: boolean;
+  /** 把扩展字段里对象型的值序列化回 JSON 字符串 */
+  extMap?: boolean;
+  /** 把值为 Java toString 的字符串展开成对象 */
+  java?: boolean;
+}
+
+/**
+ * 按业务约定做一遍转换，返回改动了几处。
+ * 时间按本地时区解析，与 Java 端 `new Date(...)` 的口径一致。
+ */
+export function applyConventions(
+  node: JNode,
+  opts: ConventionOptions,
+): { node: JNode; timestamps: number; extMaps: number; javaObjects: number } {
+  let timestamps = 0;
+  let extMaps = 0;
+  let javaObjects = 0;
+
+  const walk = (n: JNode, key: string | null): JNode => {
+    if (n.t === "arr") return { t: "arr", v: n.v.map((x) => walk(x, null)) };
+    if (n.t === "obj") {
+      const ext = opts.extMap && key !== null && EXT_MAP_KEYS.has(key);
+      const e = n.e.map(([k, v]): [string, JNode] => {
+        const next = walk(v, k);
+        if (ext && (next.t === "obj" || next.t === "arr")) {
+          extMaps++;
+          return [k, { t: "str", v: stringify(next, { indent: "" }) }];
+        }
+        return [k, next];
+      });
+      return { t: "obj", e };
+    }
+    // 值是 Java 对象打印出来的字符串 → 展开成对象（可能还套着下一层）
+    if (n.t === "str" && opts.java && looksLikeJavaToString(n.v)) {
+      const r = parse(n.v);
+      if (r.ok) {
+        javaObjects++;
+        return walk(r.node, key);
+      }
+    }
+    if (n.t === "str" && opts.timestamps && key !== null && isTimeKey(key) && DATETIME.test(n.v)) {
+      const ms = new Date(n.v.replace(" ", "T")).getTime();
+      if (!Number.isNaN(ms)) {
+        timestamps++;
+        return { t: "num", v: String(ms) };
+      }
+    }
+    return n;
+  };
+
+  return { node: walk(node, null), timestamps, extMaps, javaObjects };
 }
 
 export function summary(node: JNode): string {

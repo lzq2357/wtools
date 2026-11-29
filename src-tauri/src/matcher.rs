@@ -83,6 +83,8 @@ fn to_pinyin(text: &str) -> Option<(String, String)> {
 
 pub struct Query {
     raw: String,
+    /// 原样保留的输入（只去首尾空白）：内容识别要看大小写和原始字符
+    text: String,
     pattern: Pattern,
 }
 
@@ -90,12 +92,18 @@ impl Query {
     pub fn new(raw: &str) -> Self {
         Self {
             raw: raw.trim().to_lowercase(),
+            text: raw.trim().to_string(),
             pattern: Pattern::parse(raw.trim(), CaseMatching::Ignore, Normalization::Smart),
         }
     }
 
     pub fn is_empty(&self) -> bool {
         self.raw.is_empty()
+    }
+
+    /// 用户实际输入的文本（未转小写）
+    pub fn text(&self) -> &str {
+        &self.text
     }
 }
 

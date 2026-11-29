@@ -12,7 +12,7 @@ IDENTITY="wtools Local Signing"
 if security find-certificate -c "$IDENTITY" >/dev/null 2>&1; then
   export APPLE_SIGNING_IDENTITY="$IDENTITY"
   SIGNED=1
-  echo "==> 使用证书「$IDENTITY」签名"
+  echo "==> 使用证书「${IDENTITY}」签名"
 else
   SIGNED=0
   echo "==> 未找到签名证书，使用临时签名（每次打包后需重新授权；运行 pnpm setup-signing 可解决）"

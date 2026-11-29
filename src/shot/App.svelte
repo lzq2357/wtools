@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { api } from "../lib/api";
   import { listen } from "@tauri-apps/api/event";
   import OcrPanel from "../lib/OcrPanel.svelte";
   import type { OcrResult } from "../lib/api";
@@ -21,8 +22,18 @@
     type Rect,
     type Shape,
     type Tool,
+    TOOLS,
   } from "./shapes";
-  import { icon } from "./icons";
+  import {
+    handleAt as handleAtOf,
+    handlePoints,
+    resized as resizedOf,
+    HANDLES,
+    HANDLE_CURSOR,
+    type Handle,
+  } from "./geometry";
+  import Magnifier from "./Magnifier.svelte";
+  import Toolbar from "./Toolbar.svelte";
 
   interface StartInfo {
     seq: number;
@@ -35,7 +46,6 @@
     windows: Rect[];
   }
 
-  type Handle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
   type Drag =
     | { kind: "select"; start: Pt; moved: boolean }
     | { kind: "move-sel"; start: Pt; orig: Rect }
@@ -43,37 +53,19 @@
     | { kind: "draw" }
     | { kind: "move-shape"; start: Pt; orig: Shape[]; id: number; moved: boolean };
 
-  const TOOLS: { id: Tool; name: string; key: string }[] = [
-    { id: "rect", name: "矩形", key: "R" },
-    { id: "ellipse", name: "椭圆", key: "E" },
-    { id: "arrow", name: "箭头", key: "A" },
-    { id: "line", name: "直线", key: "L" },
-    { id: "pen", name: "画笔", key: "P" },
-    { id: "marker", name: "马克笔", key: "M" },
-    { id: "mosaic", name: "马赛克", key: "X" },
-    { id: "text", name: "文字", key: "T" },
-    { id: "number", name: "序号", key: "N" },
-  ];
   const TOOL_KEYS: Record<string, Tool> = Object.fromEntries(TOOLS.map((t) => [t.key.toLowerCase(), t.id]));
-  const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 
   let info = $state<StartInfo | null>(null);
   let phase = $state<"select" | "edit" | "ocr">("select");
   let base: HTMLCanvasElement;
   let layer: HTMLCanvasElement;
-  let mag = $state<HTMLCanvasElement>();
-  let baseCtx: CanvasRenderingContext2D | null = null;
+  // 放大镜要用它取样，所以是响应式的
+  let baseCtx = $state<CanvasRenderingContext2D | null>(null);
 
   let sel = $state<Rect | null>(null);
   let hover = $state<Rect | null>(null);
   let cursor = $state<Pt>({ x: -1000, y: -1000 });
   let pixel = $state({ hex: "#000000", rgb: "0, 0, 0" });
-  // 放大镜十字线用强调色（取自设计令牌 --accent，画布不支持 CSS 变量，这里换算成 rgba）
-  const accentWash = (() => {
-    const hex = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim().replace("#", "");
-    const n = parseInt(hex.length === 6 ? hex : "0a66ff", 16);
-    return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, 0.35)`;
-  })();
   let showMag = $state(false);
   let cursorStyle = $state("crosshair");
 
@@ -97,7 +89,7 @@
   // ---------- 加载 ----------
 
   async function begin() {
-    const p = await invoke<StartInfo | null>("shot_take_pending");
+    const p = await api.takePending<StartInfo>("shot");
     if (!p) return;
     reset();
     const buf = await invoke<ArrayBuffer>("shot_image", { seq: p.seq });
@@ -210,27 +202,10 @@
   const toolSize = (t: Tool) => SIZES[t][sizeIdx];
   const topHit = (p: Pt) => [...shapes].reverse().find((s) => hit(s, p));
 
-  function handlePoints(r: Rect): Record<Handle, Pt> {
-    const [x0, y0, x1, y1] = [r.x, r.y, r.x + r.w, r.y + r.h];
-    const [cx, cy] = [r.x + r.w / 2, r.y + r.h / 2];
-    return { nw: { x: x0, y: y0 }, n: { x: cx, y: y0 }, ne: { x: x1, y: y0 }, e: { x: x1, y: cy }, se: { x: x1, y: y1 }, s: { x: cx, y: y1 }, sw: { x: x0, y: y1 }, w: { x: x0, y: cy } };
-  }
-
-  function handleAt(p: Pt): Handle | null {
-    if (!sel) return null;
-    const pts = handlePoints(sel);
-    return HANDLES.find((h) => Math.abs(pts[h].x - p.x) <= 6 && Math.abs(pts[h].y - p.y) <= 6) ?? null;
-  }
-
-  function resized(r: Rect, h: Handle, p: Pt): Rect {
-    let [x0, y0, x1, y1] = [r.x, r.y, r.x + r.w, r.y + r.h];
-    const q = { x: clamp(p.x, 0, info!.lw), y: clamp(p.y, 0, info!.lh) };
-    if (h.includes("w")) x0 = q.x;
-    if (h.includes("e")) x1 = q.x;
-    if (h.includes("n")) y0 = q.y;
-    if (h.includes("s")) y1 = q.y;
-    return normRect({ x: x0, y: y0 }, { x: x1, y: y1 });
-  }
+  // 控制点几何在 selection.ts，那边是纯函数、单独有测试
+  const handleAt = (p: Pt) => handleAtOf(sel, p);
+  const resized = (r: Rect, h: Handle, p: Pt) =>
+    resizedOf(r, h, p, { w: info!.lw, h: info!.lh });
 
   // ---------- 鼠标 ----------
 
@@ -297,7 +272,7 @@
     if (!drag) {
       if (phase === "select") {
         hover = findWindow(p);
-        updateMagnifier(p);
+        showMag = true;
       } else if (phase === "edit") {
         cursorStyle = cursorAt(p);
       }
@@ -311,7 +286,7 @@
           sel = normRect(drag.start, q);
           hover = null;
         }
-        updateMagnifier(p);
+        showMag = true;
         break;
       }
       case "move-sel": {
@@ -397,7 +372,7 @@
 
   function cursorAt(p: Pt): string {
     const h = handleAt(p);
-    if (h) return { nw: "nwse-resize", se: "nwse-resize", ne: "nesw-resize", sw: "nesw-resize", n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize" }[h];
+    if (h) return HANDLE_CURSOR[h];
     if (tool) return tool === "text" ? "text" : "crosshair";
     if (topHit(p)) return "move";
     if (sel && inside(p, sel) && !shapes.length) return "move";
@@ -415,34 +390,6 @@
   }
 
   // ---------- 放大镜 / 取色 ----------
-
-  function updateMagnifier(p: Pt) {
-    showMag = true;
-    if (!baseCtx || !info || !mag) return;
-    const s = info.scale;
-    const N = 15;
-    const px = clamp(Math.floor(p.x * s), 0, info.width - 1);
-    const py = clamp(Math.floor(p.y * s), 0, info.height - 1);
-    const d = baseCtx.getImageData(px, py, 1, 1).data;
-    pixel = {
-      hex: "#" + [d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase(),
-      rgb: `${d[0]}, ${d[1]}, ${d[2]}`,
-    };
-    const m = mag.getContext("2d")!;
-    const cell = mag.width / N;
-    const sx = clamp(px - (N >> 1), 0, info.width - N);
-    const sy = clamp(py - (N >> 1), 0, info.height - N);
-    m.imageSmoothingEnabled = false;
-    m.drawImage(base, sx, sy, N, N, 0, 0, mag.width, mag.height);
-    const cx = (px - sx) * cell;
-    const cy = (py - sy) * cell;
-    m.fillStyle = accentWash;
-    m.fillRect(0, cy, mag.width, cell);
-    m.fillRect(cx, 0, cell, mag.height);
-    m.strokeStyle = "#fff";
-    m.lineWidth = 1.5;
-    m.strokeRect(cx, cy, cell, cell);
-  }
 
   function copyColor(rgb: boolean) {
     finishText(rgb ? `rgb(${pixel.rgb})` : pixel.hex, false);
@@ -697,16 +644,6 @@
     return { x, y: clamp(sel.y, 24, info.lh - h - 24), h };
   });
 
-  const magPos = $derived.by(() => {
-    if (!info) return { x: 0, y: 0 };
-    const [w, h] = [136, 196];
-    let x = cursor.x + 18;
-    let y = cursor.y + 18;
-    if (x + w > info.lw) x = cursor.x - w - 18;
-    if (y + h > info.lh) y = cursor.y - h - 18;
-    return { x, y };
-  });
-
   const styleTool = $derived<Tool | null>(tool ?? (shapes.find((x) => x.id === picked)?.t as Tool | undefined) ?? null);
 </script>
 
@@ -762,15 +699,14 @@
   {/if}
 
   {#if phase === "select" && info}
-    <div class="mag" class:off={!showMag} style:left="{magPos.x}px" style:top="{magPos.y}px">
-      <canvas bind:this={mag} width="240" height="240"></canvas>
-      <div class="mag-info">
-        <div>{Math.round(cursor.x * info.scale)}, {Math.round(cursor.y * info.scale)}{sel ? ` · ${sizeText}` : ""}</div>
-        <div class="swatch-row"><span class="swatch" style:background={pixel.hex}></span>{pixel.hex}</div>
-        <div class="muted">RGB {pixel.rgb}</div>
-        <div class="muted">C / ⇧C 复制颜色</div>
-      </div>
-    </div>
+    <Magnifier
+      source={baseCtx}
+      {info}
+      {cursor}
+      visible={showMag}
+      note={sel ? sizeText : ""}
+      bind:pixel
+    />
   {/if}
 
   {#if phase === "select" && info && !sel}
@@ -780,38 +716,25 @@
   {/if}
 
   {#if phase === "edit" && sel}
-    <div class="toolbar" bind:clientWidth={toolbarW} style:left="{toolbarPos.x}px" style:top="{toolbarPos.y}px">
-      <div class="row">
-        {#each TOOLS as t (t.id)}
-          <button class:on={tool === t.id} title="{t.name}（{t.key}）" onclick={() => toggleTool(t.id)}>{@html icon(t.id)}</button>
-        {/each}
-        <span class="sep"></span>
-        <button title="撤销（⌘Z）" disabled={!undoStack.length} onclick={undo}>{@html icon("undo")}</button>
-        <button title="重做（⇧⌘Z）" disabled={!redoStack.length} onclick={redo}>{@html icon("redo")}</button>
-        <span class="sep"></span>
-        <button title="识别文字（O）" onclick={startOcr}>{@html icon("ocr")}</button>
-        <button title="保存（⌘S）" onclick={finishSave}>{@html icon("save")}</button>
-        <span class="sep"></span>
-        <button title="退出（Esc）" onclick={cancel}>{@html icon("close")}</button>
-        <button class="done" title="复制到剪贴板（↩ / ⌘C / 双击）" onclick={finishCopy}>{@html icon("done")}</button>
-      </div>
-      {#if styleTool}
-        <div class="row style">
-          {#if styleTool !== "mosaic"}
-            {#each COLORS as c (c)}
-              <button class="color" class:on={color === c} style:--c={c} title={c} aria-label={c} onclick={() => setStyle(c, null)}></button>
-            {/each}
-            <span class="sep"></span>
-          {/if}
-          {#each [0, 1, 2] as i (i)}
-            <button class="dot" class:on={sizeIdx === i} title={["小", "中", "大"][i]} aria-label={["小", "中", "大"][i]} onclick={() => setStyle(null, i)}>
-              <span style:width="{6 + i * 4}px" style:height="{6 + i * 4}px"></span>
-            </button>
-          {/each}
-          <span class="hint">{styleTool === "mosaic" ? "块大小" : "⇧ 拖动可画正方形 / 水平线"}</span>
-        </div>
-      {/if}
-    </div>
+    <Toolbar
+      {tool}
+      {styleTool}
+      {color}
+      {sizeIdx}
+      bind:width={toolbarW}
+      x={toolbarPos.x}
+      y={toolbarPos.y}
+      canUndo={undoStack.length > 0}
+      canRedo={redoStack.length > 0}
+      onTool={toggleTool}
+      onStyle={setStyle}
+      onUndo={undo}
+      onRedo={redo}
+      onOcr={startOcr}
+      onSave={finishSave}
+      onCancel={cancel}
+      onDone={finishCopy}
+    />
   {/if}
 
   {#if phase === "ocr" && sel && info}

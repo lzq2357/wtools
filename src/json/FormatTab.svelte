@@ -4,6 +4,7 @@
   import { EditorView, keymap } from "@codemirror/view";
   import { api } from "../lib/api";
   import {
+    applyConventions,
     decodeUnicode,
     encodeUnicode,
     escapeText,
@@ -15,6 +16,7 @@
     unescapeText,
     type ParseResult,
   } from "./core";
+  import { fail, notify } from "../lib/feedback.svelte";
   import {
     baseExtensions,
     debounce,
@@ -26,7 +28,6 @@
     store,
   } from "./editor";
 
-  let { notify }: { notify: (msg: string, error?: boolean) => void } = $props();
 
   let host: HTMLDivElement;
   let view: EditorView;
@@ -34,6 +35,11 @@
 
   let indent = $state(store.get("indent", "2"));
   let sortKeys = $state(store.get("sortKeys") === "1");
+  // 业务约定：*Timestamp 转毫秒、扩展字段按 Map<String,String> 序列化
+  let timestamps = $state(store.get("timestamps") === "1");
+  let extMap = $state(store.get("extMap") === "1");
+  // Java 对象展开默认开着：这类日志里的 Money{...} 正是最常见的痛点
+  let java = $state(store.get("java", "1") === "1");
   let wrap = $state(store.get("wrap") === "1");
   let result = $state<ParseResult | null>(null);
   let size = $state(0);
@@ -41,6 +47,9 @@
 
   $effect(() => store.set("indent", indent));
   $effect(() => store.set("sortKeys", sortKeys ? "1" : "0"));
+  $effect(() => store.set("timestamps", timestamps ? "1" : "0"));
+  $effect(() => store.set("extMap", extMap ? "1" : "0"));
+  $effect(() => store.set("java", java ? "1" : "0"));
   $effect(() => {
     store.set("wrap", wrap ? "1" : "0");
     view?.dispatch({ effects: wrapConf.reconfigure(wrap ? EditorView.lineWrapping : []) });
@@ -48,8 +57,24 @@
 
   const indentStr = () => (indent === "tab" ? "\t" : " ".repeat(Number(indent)));
   const doc = () => view.state.doc.toString();
-  const pretty = (r: Extract<ParseResult, { ok: true }>, compact = false) =>
-    stringify(r.node, { indent: compact ? "" : indentStr(), sortKeys });
+  /**
+   * 解析结果 → 最终文本：先做业务约定转换（Java 对象展开、时间戳、扩展字段），再格式化。
+   * 三个会改写编辑器内容的入口（点格式化、粘贴后自动格式化、载入外部内容）都必须走这里，
+   * 否则会出现「粘贴进来没展开、再点一次格式化才展开」。
+   */
+  function render(r: Extract<ParseResult, { ok: true }>, compact = false) {
+    const conv = applyConventions(r.node, { timestamps, extMap, java });
+    const text = stringify(conv.node, { indent: compact ? "" : indentStr(), sortKeys });
+    const done = [
+      fixedMsg(r.fixes),
+      conv.timestamps ? `${conv.timestamps} 处时间字段转为毫秒时间戳` : "",
+      conv.extMaps ? `${conv.extMaps} 处扩展字段序列化为字符串` : "",
+      conv.javaObjects ? `${conv.javaObjects} 处 Java 对象展开` : "",
+    ].filter(Boolean);
+    return { text, message: done.join("；") };
+  }
+
+  const pretty = (r: Extract<ParseResult, { ok: true }>, compact = false) => render(r, compact).text;
 
   const check = debounce(() => {
     const text = doc();
@@ -71,7 +96,7 @@
       result = r;
       showError(view, r);
       jumpTo(view, r.error.offset);
-      notify(`第 ${r.error.line} 行第 ${r.error.col} 列：${r.error.message}`, true);
+      fail(`第 ${r.error.line} 行第 ${r.error.col} 列：${r.error.message}`);
       return null;
     }
     return r;
@@ -82,16 +107,16 @@
   function format(compact = false) {
     const r = parsed();
     if (!r) return;
-    setDoc(view, pretty(r, compact));
-    const msg = fixedMsg(r.fixes);
-    if (msg) notify(msg);
+    const { text, message } = render(r, compact);
+    setDoc(view, text);
+    if (message) notify(message);
   }
 
   function expand() {
     const r = parsed();
     if (!r) return;
     const { node, count } = expandNested(r.node);
-    if (!count) return notify("没有找到值为 JSON 文本的字符串");
+    if (!count) return notify("没有找到可以展开的字符串");
     setDoc(view, stringify(node, { indent: indentStr(), sortKeys }));
     notify(`已展开 ${count} 处嵌套 JSON`);
   }
@@ -130,11 +155,12 @@
   /** 载入外部内容。`explicit` 为 false 表示来自剪贴板自动读取 */
   export function load(text: string, explicit: boolean) {
     const r = smartParse(text);
-    const next = r.ok ? pretty(r) : text;
+    const done = r.ok ? render(r) : null;
+    const next = done?.text ?? text;
     if (!explicit && (next === doc() || text === doc())) return;
     setDoc(view, next);
     if (!explicit) notify("已读取剪贴板中的 JSON（⌘Z 撤销）");
-    else if (r.ok) notify(fixedMsg(r.fixes) || "已载入");
+    else if (done) notify(done.message || "已载入");
   }
 
   export function focus() {
@@ -164,9 +190,9 @@
                 setTimeout(() => {
                   const r = smartParse(doc());
                   if (r.ok) {
-                    setDoc(view, pretty(r));
-                    const msg = fixedMsg(r.fixes);
-                    if (msg) notify(msg);
+                    const { text, message } = render(r);
+                    setDoc(view, text);
+                    if (message) notify(message);
                   }
                 });
               }
@@ -196,8 +222,17 @@
       <option value="tab">Tab</option>
     </select>
     <label class="check" title="格式化时按键名排序"><input type="checkbox" bind:checked={sortKeys} />键排序</label>
+    <label class="check" title="字段名以 Timestamp 结尾、值是日期时间的，转成毫秒时间戳">
+      <input type="checkbox" bind:checked={timestamps} />时间戳
+    </label>
+    <label class="check" title="additionalInfo / exts / extMap 里对象型的值序列化成 JSON 字符串">
+      <input type="checkbox" bind:checked={extMap} />扩展字段
+    </label>
+    <label class="check" title={'把值为 Money{currency=CNY} 这类 Java toString 的字符串展开成对象'}>
+      <input type="checkbox" bind:checked={java} />Java 对象
+    </label>
     <span class="vsep"></span>
-    <button class="btn sm" onclick={expand} title="把值为 JSON 文本的字符串展开成对象">展开嵌套</button>
+    <button class="btn sm" onclick={expand} title="把值为 JSON 文本或 Java toString 的字符串展开成对象">展开嵌套</button>
     <button class="btn sm" onclick={escape} title="压缩后转义成可以放进字符串的文本">转义</button>
     <button class="btn sm" onclick={unescape} title={'去掉 \\" 等转义并格式化'}>去转义</button>
     <button class="btn sm" onclick={() => unicode(true)} title={"把 \\uXXXX 编码还原成文字"}>Unicode→中文</button>

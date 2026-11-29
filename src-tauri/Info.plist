@@ -13,5 +13,55 @@
 	<!-- 菜单栏应用：启动时不在 Dock 闪现图标 -->
 	<key>LSUIElement</key>
 	<true/>
+	<!-- 问访达「选中了什么」「当前在哪个文件夹」需要自动化权限，这里说明用途 -->
+	<key>NSAppleEventsUsageDescription</key>
+	<string>用于读取访达当前选中的文件和所在文件夹，实现「复制绝对路径」和「新建文本文件」。</string>
+	<!-- 访达右键 →「服务」里的两项（替代 Flicker）。
+	     NSMessage 对应 modules/finder.rs 里服务提供者的方法名。 -->
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>复制绝对路径</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>copyPath</string>
+			<key>NSPortName</key>
+			<string>wtools</string>
+			<key>NSSendTypes</key>
+			<array>
+				<string>public.file-url</string>
+				<string>NSFilenamesPboardType</string>
+			</array>
+			<key>NSRequiredContext</key>
+			<dict>
+				<key>NSApplicationIdentifier</key>
+				<string>com.apple.finder</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>新建文本文件</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>newTextFile</string>
+			<key>NSPortName</key>
+			<string>wtools</string>
+			<key>NSSendTypes</key>
+			<array>
+				<string>public.file-url</string>
+				<string>NSFilenamesPboardType</string>
+			</array>
+			<key>NSRequiredContext</key>
+			<dict>
+				<key>NSApplicationIdentifier</key>
+				<string>com.apple.finder</string>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>

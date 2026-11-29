@@ -24,6 +24,7 @@ import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { lintGutter, setDiagnostics } from "@codemirror/lint";
 import { tags } from "@lezer/highlight";
 import type { ParseResult } from "./core";
+import * as prefs from "../lib/prefs";
 
 const highlight = HighlightStyle.define([
   { tag: tags.propertyName, color: "var(--j-key)" },
@@ -120,25 +121,14 @@ export function pastedWhole(u: import("@codemirror/view").ViewUpdate): boolean {
 }
 
 /** 简单的本地存储（隐私模式下可能抛错，失败时忽略） */
+/**
+ * JSON 工具自己的小状态（页签、缩进、上次的内容）。
+ * 存取逻辑在 lib/prefs.ts，这里只固定键名前缀，键名和以前一样
+ */
 export const store = {
-  get(key: string, fallback = ""): string {
-    try {
-      return localStorage.getItem(`wtools.json.${key}`) ?? fallback;
-    } catch {
-      return fallback;
-    }
-  },
-  set(key: string, value: string) {
-    try {
-      // 太大的内容不存，避免超出存储配额
-      if (value.length > 2_000_000) localStorage.removeItem(`wtools.json.${key}`);
-      else localStorage.setItem(`wtools.json.${key}`, value);
-    } catch {
-      /* 忽略 */
-    }
-  },
+  get: (key: string, fallback = "") => prefs.get(`json.${key}`, fallback),
+  set: (key: string, value: string) => prefs.set(`json.${key}`, value),
 };
-
 export function debounce<A extends unknown[]>(fn: (...a: A) => void, ms: number) {
   let t: ReturnType<typeof setTimeout> | undefined;
   return (...a: A) => {

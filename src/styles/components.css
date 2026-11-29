@@ -398,23 +398,29 @@ code,
   font-weight: var(--fw-semibold);
 }
 
-/* 轻提示 */
+/* 轻提示：成功一行就够；错误信息往往更长，给它换行的余地 */
 .toast {
   position: fixed;
   left: 50%;
   bottom: 40px;
   transform: translateX(-50%);
-  max-width: 80%;
+  max-width: min(80%, 520px);
   padding: var(--sp-2) var(--sp-4);
   border-radius: var(--r-md);
   background: var(--toast-bg);
   color: #fff;
   font-size: var(--fs-sm);
+  line-height: 1.5;
+  text-align: center;
   box-shadow: var(--shadow-md);
   pointer-events: none;
-  white-space: nowrap;
+  /* 最多三行，再长就省略——提示不该糊住半个窗口 */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .toast.error {
   background: color-mix(in srgb, var(--danger) 92%, #000);

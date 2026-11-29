@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "搜索框、设置与工具窗口",
-  "windows": ["launcher", "settings", "json", "shot"],
+  "description": "搜索框、设置与所有工具窗口。用 * 覆盖全部窗口：每新增一个窗口都要来这里加一行的话，迟早会漏——漏掉的表现是该窗口连自己都关不掉（Esc / ⌘W 失效）",
+  "windows": ["*"],
   "permissions": [
     "core:default",
     "core:window:allow-set-size",

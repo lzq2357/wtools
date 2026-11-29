@@ -1,3 +1,4 @@
+mod actions;
 mod autostart;
 mod commands;
 mod config;
@@ -40,9 +41,9 @@ pub fn run() {
         std::mem::forget(rt);
     }
     let app = tauri::Builder::default()
-        // 重复启动时只唤起已有实例的搜索框
+        // 重复启动时唤起已有实例的设置窗口
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            window::show_launcher(app, window::SEARCH_VIEW);
+            let _ = window::open_settings(app);
         }))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -58,10 +59,18 @@ pub fn run() {
             commands::search,
             commands::execute,
             commands::hide_launcher,
+            commands::open_settings,
             commands::list_hotkeys,
             commands::set_hotkey,
             commands::suspend_hotkeys,
-            commands::set_launcher_view,
+            commands::general_get,
+            commands::general_set,
+            commands::launcher_defaults,
+            commands::launcher_items,
+            window::commands::take_pending,
+            window::commands::launcher_metrics,
+            window::commands::close_tool_window,
+            window::commands::set_launcher_view,
             autostart::autostart_status,
             autostart::autostart_set,
             autostart::autostart_open_settings,
@@ -89,10 +98,40 @@ pub fn run() {
             modules::clipboard::commands::clipboard_set_settings,
             modules::clipboard::commands::clipboard_choose_dir,
             modules::clipboard::commands::clipboard_set_dir,
-            modules::json::commands::json_take_pending,
+            modules::clipboard::commands::clipboard_bulk_favorite,
+            modules::clipboard::commands::clipboard_bulk_delete,
             modules::json::commands::json_open,
             modules::json::commands::json_clipboard_text,
-            modules::screenshot::commands::shot_take_pending,
+            modules::plugin::commands::plugin_list,
+            modules::plugin::commands::plugin_save,
+            modules::plugin::commands::plugin_test,
+            modules::unsign::commands::unsign_apps,
+            modules::unsign::commands::unsign_fix,
+            modules::services::commands::services_list,
+            modules::services::commands::services_op,
+            modules::services::commands::services_host,
+            modules::services::commands::services_set_host,
+            modules::toolbox::commands::toolbox_convert,
+            modules::toolbox::commands::toolbox_copy,
+            modules::toolbox::commands::toolbox_clipboard,
+            modules::qr::commands::qr_copy_png,
+            modules::qr::commands::qr_svg,
+            modules::qr::commands::qr_decode_clipboard,
+            modules::qr::commands::qr_decode_file,
+            modules::rsa::commands::rsa_keys,
+            modules::rsa::commands::rsa_add_key,
+            modules::rsa::commands::rsa_delete_key,
+            modules::rsa::commands::rsa_check_key,
+            modules::rsa::commands::rsa_import_path,
+            modules::rsa::commands::rsa_key_file,
+            modules::rsa::commands::rsa_import_file,
+            modules::suggest::commands::clipboard_suggest,
+            modules::suggest::commands::clipboard_drop_payload,
+            modules::bookmarks::commands::bookmarks_folders,
+            modules::bookmarks::commands::bookmarks_set_blacklist,
+            modules::bookmarks::commands::bookmarks_set_limit,
+            modules::bookmarks::commands::bookmarks_limit,
+            modules::bookmarks::commands::bookmarks_count,
             modules::screenshot::commands::shot_image,
             modules::screenshot::commands::shot_show,
             modules::screenshot::commands::shot_cancel,
@@ -111,6 +150,9 @@ pub fn run() {
             if let Ok(dir) = paths.app_cache_dir() {
                 icons::init(dir);
             }
+            if let Ok(dir) = paths.app_config_dir() {
+                modules::rsa::store::init(dir);
+            }
             let data_dir = paths
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("wtools"));
@@ -118,35 +160,35 @@ pub fn run() {
             app.manage(config::ConfigStore::load(&handle));
             let clipboard = modules::clipboard::ClipboardService::open(
                 data_dir.join("clipboard"),
-                app.state::<config::ConfigStore>().get().clipboard.data_dir,
+                app.state::<config::ConfigStore>().get().clipboard.data_dir.clone(),
             )?;
             clipboard.start_watcher(handle.clone());
             app.manage(clipboard);
-            app.manage(modules::Registry::new(
-                vec![
-                    Box::new(modules::apps::Apps::new()),
-                    Box::new(modules::clipboard::ClipboardModule),
-                    Box::new(modules::json::JsonModule),
-                    Box::new(modules::screenshot::ScreenshotModule),
-                    Box::new(modules::builtin::Builtin),
-                    Box::new(modules::system::System),
-                ],
-                usage::Usage::load(usage_file),
-            ));
+            app.manage(modules::Registry::new(modules::all(), usage::Usage::load(usage_file)));
             app.manage(hotkey::HotkeyState::default());
 
             window::setup_launcher(&handle);
-            tray::setup(&handle)?;
+            modules::finder::service::setup(&handle);
+            tray::watch_menus(&handle);
+            if app.state::<config::ConfigStore>().get().tray_icon {
+                tray::setup(&handle)?;
+            }
             hotkey::apply_all(&handle);
             enhance::init(&handle);
             Ok(())
         })
         .on_window_event(|win, event| {
-            // 搜索框失焦即隐藏（焦点已在别的应用，无需归还）
+            // 搜索框失焦即隐藏。macOS 上主要由 window.rs 的 resign key 通知负责（更及时），
+            // 这里作为兜底，也覆盖非 macOS 平台
             if win.label() == window::LAUNCHER {
                 if let WindowEvent::Focused(false) = event {
-                    window::hide_launcher(win.app_handle(), false);
+                    window::hide_on_blur(win.app_handle());
                 }
+                return;
+            }
+            // 工具窗口关掉就销毁，走之前把大小和位置记下来，下次按原样打开
+            if let WindowEvent::CloseRequested { .. } = event {
+                window::remember_box(win);
             }
         })
         .build(tauri::generate_context!())
@@ -155,9 +197,28 @@ pub fn run() {
     app.run(|app, event| match event {
         // 关闭最后一个可见窗口时不退出，常驻菜单栏；只有显式 app.exit() 才退出
         RunEvent::ExitRequested { api, code, .. } if code.is_none() => api.prevent_exit(),
-        // 已在运行时再次点击应用图标（访达 / 启动台 / 程序坞）：系统不会启动新进程，只发送「重新打开」事件
+        // 已在运行时再次点击应用图标（访达 / 启动台 / 程序坞）：系统不会启动新进程，只发送「重新打开」事件。
+        // 打开设置窗口——菜单栏图标被隐藏时，这是唯一能把它调回来的入口。
+        //
+        // 点菜单栏图标也会触发同一个事件，那种情况下不该弹设置窗口。可是**顺序是反的**：
+        // 点状态栏时先激活应用（这个事件立刻就到），菜单之后才展开。
+        // 所以不能当场判断「刚才是不是点了菜单栏」，得等一下看菜单有没有跟着拉开。
+        // 这点延迟对真正的「点程序图标」无感。
         #[cfg(target_os = "macos")]
-        RunEvent::Reopen { .. } => window::show_launcher(app, window::SEARCH_VIEW),
+        RunEvent::Reopen { .. } => {
+            let app = app.clone();
+            let at = tray::now_ms();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                if tray::clicked_since(at) {
+                    return; // 菜单跟着开了，说明这次是点的菜单栏
+                }
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let _ = window::open_settings(&handle);
+                });
+            });
+        }
         _ => {}
     });
 }

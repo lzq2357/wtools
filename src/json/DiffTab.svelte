@@ -12,8 +12,8 @@
     type ParseResult,
   } from "./core";
   import { baseExtensions, debounce, pastedWhole, setDoc, showError, store } from "./editor";
+  import { fail, notify } from "../lib/feedback.svelte";
 
-  let { notify }: { notify: (msg: string, error?: boolean) => void } = $props();
 
   type Side = "a" | "b";
   type Ok = Extract<ParseResult, { ok: true }>;
@@ -79,7 +79,7 @@
       if (!text(s).trim()) continue;
       if (!normalize(s)) bad.push(s === "a" ? "左侧" : "右侧");
     }
-    if (bad.length) notify(`${bad.join("、")}不是有效的 JSON`, true);
+    if (bad.length) fail(`${bad.join("、")}不是有效的 JSON`);
   }
 
   function swap() {

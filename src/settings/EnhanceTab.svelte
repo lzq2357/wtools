@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { api, type EnhanceConfig, type EnhanceFeature, type EnhanceState, type RunningApp } from "../lib/api";
+  import { fail } from "../lib/feedback.svelte";
 
   let st = $state<EnhanceState | null>(null);
   let cfg = $state<EnhanceConfig | null>(null);
@@ -30,7 +31,13 @@
   }
 
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
-  /** 保存；滑块拖动时稍等再保存 */
+  /**
+   * 保存；滑块拖动时稍等再保存。
+   *
+   * 保存失败走轻提示：这里一次提交的是整份配置，错误并不属于某一个功能——
+   * 以前无论改的是哪一项，报错都被塞进 `msg.stats`，于是改「窗口切换」出的错
+   * 显示在「系统监控」底下，而且用的还是中性的说明文字样式
+   */
   function save(delay = 0) {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {
@@ -40,18 +47,19 @@
         // 保留正在编辑的配置，只更新状态信息
         st = { ...s, config: cfg };
       } catch (e) {
-        msg = { ...msg, stats: String(e) };
+        fail(e);
       }
     }, delay);
   }
 
+  /** 从原应用导入设置：结果是针对这一个功能说的，留在它那一行上 */
   async function importFrom(f: EnhanceFeature) {
     try {
       const r = await api.enhanceImport(f);
       take(r.state);
       msg = { ...msg, [f]: r.message };
     } catch (e) {
-      msg = { ...msg, [f]: String(e) };
+      fail(e);
     }
   }
 
@@ -162,7 +170,7 @@
     <div class="card">
       <div class="row">
         <div class="label">
-          <span>在菜单栏显示 CPU、内存、磁盘占用</span>
+          <span>在菜单栏显示 CPU、内存、磁盘占用、网速、风扇转速和电量</span>
           {@render status("stats")}
         </div>
         <input type="checkbox" class="switch" bind:checked={cfg.stats.enabled} onchange={() => save()} />
@@ -174,7 +182,17 @@
             <label class="check"><input type="checkbox" bind:checked={cfg.stats.cpu} onchange={() => save()} />CPU</label>
             <label class="check"><input type="checkbox" bind:checked={cfg.stats.memory} onchange={() => save()} />内存</label>
             <label class="check"><input type="checkbox" bind:checked={cfg.stats.disk} onchange={() => save()} />磁盘</label>
+            <label class="check"><input type="checkbox" bind:checked={cfg.stats.net} onchange={() => save()} />网速</label>
+            <label class="check"><input type="checkbox" bind:checked={cfg.stats.fan} onchange={() => save()} />风扇</label>
+            <label class="check"><input type="checkbox" bind:checked={cfg.stats.battery} onchange={() => save()} />电量</label>
           </div>
+        </div>
+        <div class="row sub">
+          <div class="label">
+            <span>风扇和电量只在异常时显示</span>
+            <span class="hint">风扇转到 3000 RPM 以上、电量低于 20% 时才出现，平时省出一格</span>
+          </div>
+          <input type="checkbox" class="switch" bind:checked={cfg.stats.hide_idle} onchange={() => save()} />
         </div>
         <div class="row sub">
           <div class="label"><span>刷新间隔</span></div>

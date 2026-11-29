@@ -3,17 +3,10 @@
 
 export type Tool = "rect" | "ellipse" | "arrow" | "line" | "pen" | "marker" | "mosaic" | "text" | "number";
 
-export interface Pt {
-  x: number;
-  y: number;
-}
-
-export interface Rect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
+// 坐标与矩形这些原语在 geometry.ts（那个模块零依赖，便于单独跑测试），这里原样再导出，
+// 别处 `from "./shapes"` 的写法不用改
+export { normRect, type Pt, type Rect } from "./geometry";
+import { normRect, type Pt, type Rect } from "./geometry";
 
 interface Base {
   id: number;
@@ -41,14 +34,23 @@ export const SIZES: Record<Tool, [number, number, number]> = {
   number: [10, 13, 17],
 };
 
+/** 标注工具：工具条按这个顺序排，按键表也由它生成 */
+export const TOOLS: { id: Tool; name: string; key: string }[] = [
+  { id: "rect", name: "矩形", key: "R" },
+  { id: "ellipse", name: "椭圆", key: "E" },
+  { id: "arrow", name: "箭头", key: "A" },
+  { id: "line", name: "直线", key: "L" },
+  { id: "pen", name: "画笔", key: "P" },
+  { id: "marker", name: "马克笔", key: "M" },
+  { id: "mosaic", name: "马赛克", key: "X" },
+  { id: "text", name: "文字", key: "T" },
+  { id: "number", name: "序号", key: "N" },
+];
+
 export const COLORS = ["#ff3b30", "#ff9500", "#ffcc00", "#34c759", "#007aff", "#af52de", "#000000", "#ffffff"];
 
 export const FONT = '-apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
 export const LINE_HEIGHT = 1.3;
-
-export function normRect(a: Pt, b: Pt): Rect {
-  return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
-}
 
 export interface DrawEnv {
   /** 马赛克：按块大小返回缩小后的整屏图像（每个像素对应一个块），放大绘制即得到像素块效果 */

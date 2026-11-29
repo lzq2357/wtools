@@ -1,12 +1,13 @@
 <script lang="ts">
-  import { listen } from "@tauri-apps/api/event";
-  import { onMount, tick } from "svelte";
-  import { api, type Item } from "../lib/api";
-  import { setHeight } from "./win";
+  import { tick, untrack } from "svelte";
+  import { api, type ClipSuggestion, type Item } from "../lib/api";
+  import { fail } from "../lib/feedback.svelte";
+  import Icon from "../lib/Icon.svelte";
+  import { setSize, widthOf } from "./win";
 
-  let { showSeq }: { showSeq: number } = $props();
+  let { showSeq, resetSeq }: { showSeq: number; resetSeq: number } = $props();
 
-  const INPUT_HEIGHT = 56;
+  const INPUT_HEIGHT = 64;
   const ITEM_HEIGHT = 48;
   const MAX_VISIBLE = 12;
   const LIST_PADDING = 4; // 与 .list 的内边距 --sp-1 一致
@@ -14,46 +15,85 @@
   let query = $state("");
   let items = $state<Item[]>([]);
   let selected = $state(0);
-  let error = $state("");
   let input: HTMLInputElement;
   let list = $state<HTMLUListElement>();
   let seq = 0;
+  // 剪贴板建议：没有输入时按剪贴板内容推荐功能
+  let suggest = $state<ClipSuggestion | null>(null);
+  let suggestSeq = 0;
 
-  // 输入变化时搜索；用序号丢弃过期结果
+  // 剪贴板内容挂在搜索框左边：输入时也留着，这样可以带着它去搜工具
+  const payload = $derived(suggest && suggest.items.length > 0 ? suggest : null);
+
+  /** 搜索框左边的齿轮：打开设置（Rust 那边会先收起搜索框） */
+  function openSettings() {
+    api.openSettings();
+  }
+
+  /** 把挂着的剪贴板内容摘掉：不想带着它搜的时候 */
+  async function dropPayload() {
+    if (!payload) return;
+    suggest = null;
+    await api.clipDropPayload();
+    await tick();
+    input?.focus();
+  }
+  /**
+   * 还没输入时那一屏：当下处境的条目（如人在访达里 → 复制绝对路径）在前，
+   * 设置里配的推荐在后。每次呼出都重新取——处境会变
+   */
+  let defaults = $state<Item[]>([]);
+
+  // 输入变化时搜索；用序号丢弃过期结果。没有输入时列表就是剪贴板建议
   $effect(() => {
     const q = query;
+    const s = suggest;
     const mySeq = ++seq;
-    error = "";
     if (!q.trim()) {
-      items = [];
+      // 剪贴板建议在前（它针对你手上的内容），推荐功能在后；同一条命令不重复出现
+      const seen = new Set<string>();
+      items = [...(s?.items ?? []), ...defaults].filter((i) => !seen.has(i.id) && seen.add(i.id));
+      selected = 0;
       return;
     }
-    api.search(q).then((res) => {
-      if (mySeq !== seq) return;
-      items = res;
-      selected = 0;
-    });
+    api.search(q).then(
+      (res) => {
+        if (mySeq !== seq) return;
+        items = res;
+        selected = 0;
+      },
+      (e) => {
+        if (mySeq === seq) fail(e);
+      },
+    );
   });
 
   // 结果数量变化时调整窗口高度
   $effect(() => {
     const n = Math.min(items.length, MAX_VISIBLE);
-    const extra = error ? 36 : 0;
-    setHeight(INPUT_HEIGHT + (n > 0 ? n * ITEM_HEIGHT + LIST_PADDING * 2 + 1 : 0) + extra);
+    setSize(widthOf("search"), INPUT_HEIGHT + (n > 0 ? n * ITEM_HEIGHT + LIST_PADDING * 2 + 1 : 0));
   });
 
-  // 每次呼出时聚焦并全选输入框
+  // 每次呼出时聚焦并全选输入框，并重新读一次剪贴板
   $effect(() => {
     void showSeq;
     input?.focus();
+    // 选中上次留下的查询：接着改也行，直接打字就覆盖
     input?.select();
+    const mySeq = ++suggestSeq;
+    api.clipSuggest().then((s) => {
+      if (mySeq === suggestSeq) suggest = s;
+    });
+    // 每次呼出都取一遍：设置里可能改过，人所处的位置也可能变了（就几条，不心疼）
+    api.launcherItems().then((d) => {
+      if (mySeq === suggestSeq) defaults = d;
+    });
   });
 
   function reset() {
     query = "";
     items = [];
     selected = 0;
-    error = "";
   }
 
   async function run(index: number) {
@@ -61,9 +101,10 @@
     if (!item) return;
     try {
       await api.execute(item.id);
-      reset();
+      // 执行完不清空：收起后的保留时间内再呼出，还是这一屏结果，
+      // 方便接着对同一批结果做第二件事（到点了 Rust 会发 launcher:reset）
     } catch (e) {
-      error = String(e);
+      fail(e);
     }
   }
 
@@ -85,6 +126,10 @@
     } else if (e.key === "Enter") {
       e.preventDefault();
       run(selected);
+    } else if (e.key === "Backspace" && !query && payload) {
+      // 输入框已经空了还按退格：把挂着的内容摘掉，和各处的标签输入框一个习惯
+      e.preventDefault();
+      dropPayload();
     } else if (e.key === "Escape") {
       e.preventDefault();
       if (query) reset();
@@ -98,26 +143,34 @@
     }
   }
 
-  onMount(() => {
-    const un = listen("launcher:hide", reset);
-    return () => {
-      un.then((f) => f());
-    };
+  // 保留现场到期：清空查询和结果。隐藏时不清——隔几秒再呼出还是上次那一屏
+  $effect(() => {
+    void resetSeq;
+    untrack(reset);
   });
 </script>
 
 <div class="view">
   <div class="search">
-    <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="10.5" cy="10.5" r="6.5" />
-      <path d="M15.5 15.5 21 21" />
-    </svg>
+    <!-- 设置入口放在这里：搜索框是最常呼出的界面，设置藏在菜单栏里反而绕。
+         画的是齿轮不是放大镜——点下去打开的是设置窗口，图标得和行为对得上 -->
+    <button class="search-icon" onclick={openSettings} title="设置（⌘,）" aria-label="打开设置">
+      <Icon name="settings" size={18} />
+    </button>
+    {#if payload}
+      <!-- 剪贴板内容：挂在左边，回车时作为工具的输入 -->
+      <span class="payload" title={payload.preview}>
+        <span class="badge">剪贴板</span>
+        <span class="payload-text">{payload.preview}</span>
+        <button class="drop" onclick={dropPayload} title="不用这段内容（⌫）" aria-label="移除">×</button>
+      </span>
+    {/if}
     <!-- svelte-ignore a11y_autofocus -->
     <input
       bind:this={input}
       bind:value={query}
       onkeydown={onKeydown}
-      placeholder="搜索应用和命令…"
+      placeholder={payload ? "搜索要对它做什么…" : "搜索应用和命令…"}
       spellcheck="false"
       autocomplete="off"
       autofocus
@@ -154,9 +207,6 @@
     </ul>
   {/if}
 
-  {#if error}
-    <p class="error">{error}</p>
-  {/if}
 </div>
 
 <style>
@@ -176,14 +226,27 @@
     padding: 0 var(--sp-4);
   }
 
+  /* 按钮本体不画任何东西，点击区比图标大一圈，好点。
+     图标来自 lib/Icon.svelte，跟着这里的文字颜色走 */
   .search-icon {
-    width: 20px;
-    height: 20px;
     flex: none;
-    fill: none;
-    stroke: var(--text-secondary);
-    stroke-width: 2;
-    stroke-linecap: round;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    margin: 0 -4px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-md);
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .search-icon:hover {
+    background: var(--hover);
+    color: var(--text);
   }
 
   input {
@@ -198,6 +261,48 @@
 
   input::placeholder {
     color: var(--text-tertiary);
+  }
+
+  /* 剪贴板内容标签：占搜索栏左半边，最多一半宽度，长内容省略 */
+  .payload {
+    flex: none;
+    max-width: 50%;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    height: var(--h-md);
+    padding: 0 var(--sp-2);
+    border-radius: var(--r-sm);
+    background: var(--surface-2);
+  }
+
+  .drop {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: none;
+    border-radius: var(--r-full);
+    background: transparent;
+    color: var(--text-tertiary);
+    font-size: var(--fs-md);
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .drop:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .payload-text {
+    min-width: 0;
+    font-size: var(--fs-sm);
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .list {
@@ -240,19 +345,6 @@
   .subtitle {
     font-size: var(--fs-sm);
     color: var(--text-secondary);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .error {
-    height: 36px;
-    flex: none;
-    line-height: 36px;
-    padding: 0 var(--sp-4);
-    font-size: var(--fs-md);
-    color: var(--danger);
-    border-top: 1px solid var(--border);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

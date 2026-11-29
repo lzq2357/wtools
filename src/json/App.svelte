@@ -1,14 +1,16 @@
 <script lang="ts">
   import { onMount, tick, type Component } from "svelte";
-  import { listen } from "@tauri-apps/api/event";
-  import { getCurrentWindow } from "@tauri-apps/api/window";
   import { api, type JsonMode } from "../lib/api";
   import { smartParse } from "./core";
   import { store } from "./editor";
+  import { closeOnEscape, onOpen } from "../lib/toolWindow";
+  import Toast from "../lib/Toast.svelte";
   import FormatTab from "./FormatTab.svelte";
 
   type TabApi = { load: (text: string, explicit: boolean, right?: string | null) => void; focus: () => void };
-  type TabProps = { notify: (msg: string, error?: boolean) => void };
+  type TabProps = Record<string, never>;
+
+  type Pending = { mode: JsonMode; text: string | null; right: string | null };
 
   let mode = $state<JsonMode>(store.get("mode") === "diff" ? "diff" : "format");
   let autoClip = $state(store.get("autoClip", "1") === "1");
@@ -16,17 +18,9 @@
   let DiffTab = $state<Component<TabProps, TabApi> | null>(null);
   let formatTab = $state<TabApi>();
   let diffTab = $state<TabApi>();
-  let toast = $state<{ msg: string; error: boolean } | null>(null);
-  let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
   $effect(() => store.set("mode", mode));
   $effect(() => store.set("autoClip", autoClip ? "1" : "0"));
-
-  function notify(msg: string, error = false) {
-    toast = { msg, error };
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (toast = null), error ? 4000 : 2200);
-  }
 
   async function switchTo(m: JsonMode) {
     mode = m;
@@ -36,8 +30,7 @@
   }
 
   /** 窗口打开 / 再次唤起时：切到指定页签，载入传入的内容或剪贴板里的 JSON */
-  async function loadPending() {
-    const p = await api.jsonTakePending().catch(() => null);
+  async function loadPending(p: Pending | null) {
     if (p) await switchTo(p.mode);
     else if (mode === "diff") await switchTo("diff");
     let text = p?.text ?? null;
@@ -50,24 +43,21 @@
     (mode === "diff" ? diffTab : formatTab)?.load(text, explicit, p?.right);
   }
 
+  /** ⌘1 / ⌘2 切页签；Esc 与 ⌘W 由通用的关窗处理负责 */
   function onKey(e: KeyboardEvent) {
     if (!e.metaKey || e.shiftKey || e.altKey) return;
-    if (e.key === "w") {
-      e.preventDefault();
-      getCurrentWindow().close();
-    } else if (e.key === "1" || e.key === "2") {
+    if (e.key === "1" || e.key === "2") {
       e.preventDefault();
       switchTo(e.key === "1" ? "format" : "diff");
     }
   }
 
   onMount(() => {
-    loadPending();
-    const un = listen("json:open", () => loadPending());
-    window.addEventListener("keydown", onKey);
+    const offOpen = onOpen<Pending>("json", loadPending);
+    const offKeys = closeOnEscape("json", onKey);
     return () => {
-      un.then((f) => f());
-      window.removeEventListener("keydown", onKey);
+      offOpen();
+      offKeys();
     };
   });
 </script>
@@ -86,16 +76,14 @@
 
   <main>
     <div class="pane" class:hidden={mode !== "format"}>
-      <FormatTab bind:this={formatTab} {notify} />
+      <FormatTab bind:this={formatTab} />
     </div>
     {#if DiffTab}
       <div class="pane" class:hidden={mode !== "diff"}>
-        <DiffTab bind:this={diffTab} {notify} />
+        <DiffTab bind:this={diffTab} />
       </div>
     {/if}
   </main>
 
-  {#if toast}
-    <div class="toast" class:error={toast.error}>{toast.msg}</div>
-  {/if}
+  <Toast />
 </div>

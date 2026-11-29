@@ -30,7 +30,7 @@ let clips: any[] = [
 
 // 系统增强（模拟）
 let enhance: any = {
-  stats: { enabled: true, cpu: true, memory: true, disk: false, interval: 2 },
+  stats: { enabled: true, cpu: true, memory: true, disk: false, net: true, fan: true, battery: true, hide_idle: false, interval: 2 },
   scroll: { enabled: true, smooth: true, reverse: true, step: 10, speed: 3, duration: 3.9 },
   input_source: {
     enabled: true,
@@ -62,12 +62,48 @@ const enhanceState = () => ({
   ],
 });
 
+/** 通用设置：mock 里也存起来，设置页改完能看到效果 */
+let general = {
+  tray_icon: true,
+  suggest_seconds: 3,
+  resume_seconds: 5,
+  keep_open_in_view: false,
+  launcher_defaults: ["clipboard:open", "screenshot:capture"],
+};
+
+const DEFAULT_ITEMS = [
+  { id: "clipboard:open", title: "剪贴板历史", subtitle: "浏览、搜索并粘贴复制过的内容", icon: "📋" },
+  { id: "screenshot:capture", title: "截图", subtitle: "框选区域后复制或保存", icon: "✂️" },
+  { id: "json:format", title: "JSON 格式化", subtitle: "格式化 / 压缩 / 转义", icon: "🧾" },
+];
+
+/** 书签黑名单：mock 里也存着，屏蔽/取消屏蔽在浏览器里能看到真实效果 */
+let blacklist: string[] = ["书签栏/temp"];
+
+/** 开窗参数：一条通用命令按窗口标签取，和 Rust 的 window::take_pending 对应 */
+const pending: Record<string, unknown> = {
+  toolbox: { tab: "base64", text: "5L2g5aW9IHd0b29scw==" },
+  qr: { tab: "make", text: "https://example.com" },
+  json: null,
+};
+
 const handlers: Record<string, Fn> = {
   "plugin:event|listen": ({ event, handler }) => ((listeners[event] ||= []).push(handler), handler),
   "plugin:event|unlisten": () => null,
   "plugin:window|set_size": () => null,
   set_launcher_view: () => null,
+  execute: (a) => console.log("[mock] execute", a),
+  toolbox_convert: ({ tab, input }: { tab: string; input: string }) =>
+    input.trim()
+      ? [
+          { label: `${tab} 结果 1`, value: `${input} → 转换结果`, copyable: true },
+          { label: `${tab} 结果 2`, value: "另一种形式", copyable: true },
+        ]
+      : [],
+  toolbox_copy: (a) => console.log("[mock] toolbox_copy", a),
+  toolbox_clipboard: () => "5L2g5aW9IHd0b29scw==",
   hide_launcher: () => console.log("[mock] hide_launcher"),
+  open_settings: () => console.log("[mock] open_settings"),
   search: ({ query }: { query: string }) =>
     query
       ? [
@@ -76,7 +112,54 @@ const handlers: Record<string, Fn> = {
           { id: "cmd:clip", title: "剪贴板历史", subtitle: "", icon: "📋" },
         ]
       : [],
+  clipboard_drop_payload: () => console.log("[mock] clipboard_drop_payload"),
+  clipboard_suggest: () => ({
+    kind: "text",
+    preview: '{"a":1,"b":[2,3]}',
+    items: [
+      { id: "clip:json-format", title: "JSON 格式化", subtitle: "用剪贴板内容", icon: "🧾" },
+      { id: "clip:json-diff", title: "JSON 对比", subtitle: "剪贴板内容作为左侧", icon: "🔀" },
+      { id: "clipboard:open", title: "剪贴板历史", subtitle: "浏览、搜索并粘贴复制过的内容", icon: "📋" },
+    ],
+  }),
   clipboard_get_settings: () => ({ enabled: true, max_items: 1000, max_days: 0, actions: [{ id: "up", name: "转为大写", kind: "shell", template: "tr", applies_to: ["text"], output: "show" }], layout: "dual", max_lines: 4, data_dir: "/mock", is_default_dir: true }),
+  // 批量收藏：真的把行塞进 clips，收藏页能看到效果
+  clipboard_bulk_favorite: ({ text, tag }: { text: string; tag: string | null }) => {
+    const label = tag?.trim() || "";
+    const lines = [...new Set(text.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")))];
+    const ignored = text.split("\n").length - lines.length;
+    let added = 0;
+    let updated = 0;
+    for (const content of [...lines].reverse()) {
+      const hit = clips.find((c) => c.preview === content);
+      if (hit) {
+        updated++;
+        hit.favorite = true;
+        if (label && !hit.tags.includes(label)) hit.tags.push(label);
+      } else {
+        added++;
+        clips.unshift({
+          id: Math.max(0, ...clips.map((c) => c.id)) + 1,
+          kind: "text", title: content, meta: String(content.length),
+          source_app: "批量收藏", favorite: true, tags: label ? [label] : [],
+          used_at: Math.floor(Date.now() / 1000), has_ocr: false,
+          thumb: null, image: null, preview: content, more: false,
+        });
+      }
+    }
+    return { added, updated, skipped: 0, ignored };
+  },
+  // 批量删除：按内容完全相同去找
+  clipboard_bulk_delete: ({ text }: { text: string }) => {
+    const lines = [...new Set(text.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")))];
+    let deleted = 0;
+    let missing = 0;
+    for (const content of lines) {
+      const i = clips.findIndex((c) => c.preview === content);
+      if (i >= 0) { clips.splice(i, 1); deleted++; } else missing++;
+    }
+    return { deleted, missing, ignored: text.split("\n").length - lines.length };
+  },
   clipboard_tags: () => [...new Set(clips.filter((c) => c.favorite).flatMap((c) => c.tags))].sort(),
   clipboard_list: ({ query, filter, tag }) =>
     clips
@@ -115,7 +198,7 @@ const handlers: Record<string, Fn> = {
   enhance_open_accessibility: () => null,
   enhance_quit_original: () => null,
   autostart_set: ({ enabled }) => ({ enabled, needs_approval: false, app_path: "/Applications/wtools.app" }),
-  shot_take_pending: () => { const p = shotPending; shotPending = null; return p; },
+
   shot_image: () => fakeDesktop(shotInfo()),
   shot_show: () => null,
   shot_cancel: () => console.log("[mock] shot_cancel"),
@@ -131,7 +214,89 @@ const handlers: Record<string, Fn> = {
       { text: "访问 https://example.com/a?b=1", tokens: [tok("访问"), tok("https://example.com/a?b=1", true, true)] },
     ] };
   },
-  json_take_pending: () => null,
+  // 开窗参数：一条通用命令，按窗口标签取（截图那份由 __mockShot() 重新灌）
+  take_pending: ({ window }: { window: string }) => {
+    if (window === "shot") {
+      const p = shotPending;
+      shotPending = null;
+      return p;
+    }
+    const p = pending[window] ?? null;
+    pending[window] = null;
+    return p;
+  },
+  launcher_metrics: () => ({ search_width: 760, clipboard_width: 1080, max_height: 780 }),
+  close_tool_window: (a) => console.log("[mock] close_tool_window", a),
+  qr_svg: ({ text }: { text: string }) =>
+    text.trim()
+      ? '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="#fff"/><rect x="1" y="1" width="3" height="3"/><rect x="5" y="5" width="2" height="2"/></svg>'
+      : "",
+  qr_decode_clipboard: () => ["https://example.com/decoded"],
+  qr_decode_file: () => ["https://example.com/from-file"],
+  qr_copy_png: () => console.log("[mock] qr_copy_png"),
+  general_get: () => general,
+  general_set: ({ patch }: { patch: Record<string, unknown> }) => {
+    console.log("[mock] general_set", patch);
+    general = { ...general, ...patch };
+    return general;
+  },
+  launcher_defaults: () =>
+    general.launcher_defaults.map((id) => DEFAULT_ITEMS.find((i) => i.id === id)).filter(Boolean),
+  // 呼出那一屏：处境条目在前（mock 里固定给一条，模拟「人在访达里」）
+  launcher_items: () => [
+    { id: "finder:copy-path", title: "复制绝对路径", subtitle: "复制访达里选中文件的完整路径", icon: "📎" },
+    ...general.launcher_defaults.map((id) => DEFAULT_ITEMS.find((i) => i.id === id)).filter(Boolean),
+  ],
+  plugin_list: () => [
+    { id: "g", title: "谷歌搜索", subtitle: "", icon: "🔍", keywords: ["google"], prefix: "g", input: "none", kind: "url", template: "https://www.google.com/search?q={text}", output: "none" },
+  ],
+  plugin_save: (a) => console.log("[mock] plugin_save", a),
+  plugin_test: () => ({ ok: true, message: "可以打开" }),
+  services_list: () => [
+    { id: "litellm", name: "LiteLLM 代理", desc: "本机代理 :4000", note: "", running: true, pid: "9644", meta: "pid 9644 · 已运行 13-22:08", error: null },
+    { id: "sftp-proxy", name: "SFTP/FTP 代理", desc: ":2222/:2121", note: "", running: false, pid: null, meta: null, error: null },
+  ],
+  services_op: (a) => (console.log("[mock] services_op", a), "操作完成"),
+  services_host: () => "~/workspace/LeePlugin/chrome/startup/host.py",
+  services_set_host: (a) => console.log("[mock] services_set_host", a),
+  unsign_apps: () => [
+    { name: "某个下载的应用", path: "/Applications/某个下载的应用.app", quarantined: true },
+    { name: "Safari", path: "/Applications/Safari.app", quarantined: false },
+  ],
+  unsign_fix: () => ({ app: "某个下载的应用.app", ok: true, message: "已去掉隔离标记并重新签名" }),
+  rsa_keys: () => [{ name: "支付网关", valid: true, bits: 2048 }],
+  rsa_add_key: (a) => console.log("[mock] rsa_add_key", a),
+  rsa_delete_key: (a) => console.log("[mock] rsa_delete_key", a),
+  rsa_check_key: (a: any) => (String(a?.pem ?? "").trim().length > 40 ? 2048 : null),
+  rsa_import_path: () => "/Users/me/Desktop/keys.properties",
+  rsa_key_file: () => "~/Library/Application Support/com.wtools.app/rsa-keys.json",
+  rsa_import_file: () => ({ added: ["结算"], updated: [], skipped: ["支付网关"], ignored: 2 }),
+  bookmarks_count: () => 782,
+  // 按路径排序返回（父在子前面），和 Rust 的 bookmarks_folders 一致；
+  // 「书签栏/工作」自己不直接放书签，只作为中间层级
+  bookmarks_folders: () =>
+    [
+      { path: "书签栏", count: 3, total: 171 },
+      { path: "书签栏/temp", count: 45, total: 45 },
+      { path: "书签栏/temp/旧的", count: 12, total: 12 },
+      { path: "书签栏/工作", count: 0, total: 120 },
+      { path: "书签栏/工作/工具", count: 48, total: 48 },
+      { path: "书签栏/工作/文档", count: 72, total: 72 },
+      { path: "其他书签", count: 8, total: 8 },
+    ].map((f) => ({
+      ...f,
+      // 屏蔽状态由黑名单算出来，和 Rust 一样会往下继承
+      blocked: blacklist.includes(f.path.toLowerCase()),
+      inherited:
+        !blacklist.includes(f.path.toLowerCase()) &&
+        blacklist.some((b) => f.path.toLowerCase().startsWith(b + "/")),
+    })),
+  bookmarks_set_blacklist: ({ list }: { list: string[] }) => {
+    console.log("[mock] bookmarks_set_blacklist", list);
+    blacklist = list.map((p) => p.toLowerCase());
+  },
+  bookmarks_limit: () => 40,
+  bookmarks_set_limit: (a) => console.log("[mock] bookmarks_set_limit", a),
   json_clipboard_text: () =>
     '{"orderId":1234567890123456789,"user":{"name":"张三","tags":["vip",],},// 注释\n"items":[{"sku":"A1","price":12.5}],"raw":"{\\"nested\\":true}"}',
 };

@@ -29,14 +29,18 @@ pinyin = "0.11.0"
 plist = "1.10.4"
 notify = "8.2.2"
 rusqlite = "0.43.0"
+qrcode = { version = "0.15.0", default-features = false, features = ["svg", "std"] }
+# 改名为 rsa_crate：modules/rsa 是我们自己的模块，同名会在代码里分不清谁是谁
+rsa_crate = { package = "rsa", version = "0.10.0", features = ["pkcs1v15", "sha1"] }
+sha1 = { version = "0.11.0", features = ["oid"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.191"
 block2 = "0.6"
 objc2 = "0.6.5"
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGImage"] }
-objc2-app-kit = { version = "0.3.2", features = ["NSWindow", "NSResponder", "NSApplication", "NSWorkspace", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "NSGraphics", "NSPasteboard", "NSPasteboardItem", "NSRunningApplication", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSView", "NSPanel", "NSVisualEffectView", "NSBox", "NSImageView", "NSTextField", "NSEvent", "NSAppearance", "NSColor", "NSFont", "NSParagraphStyle", "NSText", "NSCell"] }
-objc2-foundation = { version = "0.3.2", features = ["NSFileManager", "NSString", "NSData", "NSDictionary", "NSGeometry", "NSArray", "NSURL", "NSValue", "NSRange", "NSRegularExpression", "NSTextCheckingResult", "NSError"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSWindow", "NSResponder", "NSApplication", "NSWorkspace", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "NSGraphics", "NSPasteboard", "NSPasteboardItem", "NSRunningApplication", "NSStatusItem", "NSStatusBarButton", "NSMenu", "NSButton", "NSControl", "NSView", "NSPanel", "NSVisualEffectView", "NSBox", "NSImageView", "NSTextField", "NSEvent", "NSAppearance", "NSColor", "NSFont", "NSParagraphStyle", "NSText", "NSCell"] }
+objc2-foundation = { version = "0.3.2", features = ["NSFileManager", "NSString", "NSData", "NSDictionary", "NSGeometry", "NSArray", "NSURL", "NSValue", "NSRange", "NSRegularExpression", "NSTextCheckingResult", "NSError", "NSDate", "NSTimeZone"] }
 objc2-natural-language = "0.3.2"
 objc2-service-management = { version = "0.3", features = ["SMAppService"] }
 objc2-vision = "0.3.2"

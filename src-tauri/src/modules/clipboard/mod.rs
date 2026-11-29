@@ -1,12 +1,12 @@
 //! 剪贴板历史：后台轮询 changeCount 记录新内容；在搜索框的「剪贴板」视图中筛选、搜索、
 //! 多选粘贴、收藏打标签，并对单条记录执行字数统计 / OCR / 自定义操作。
 
-mod actions;
 pub mod commands;
 pub(crate) mod pasteboard;
 mod store;
 
 use super::{CommandDef, Module};
+use crate::actions;
 use crate::{config::ConfigStore, window};
 use pasteboard::Content;
 use std::{
@@ -25,6 +25,9 @@ use tauri::{
 };
 
 pub const VIEW: &str = "clipboard";
+/// 收藏是单独一个视图：和历史用同一套列表组件，但只看收藏、按标签筛，
+/// 这样它能单独绑一个全局快捷键，不用先进历史再切栏
+pub const VIEW_FAVORITES: &str = "favorites";
 pub const SCHEME: &str = "wclip";
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 /// 自定义数据目录下实际使用的子目录名
@@ -47,6 +50,9 @@ pub struct ClipboardService {
     self_change: AtomicIsize,
     /// 连续粘贴多条期间暂停记录（毫秒时间戳）
     suppress_until: AtomicU64,
+    /// 剪贴板内容最后一次变化的时刻（毫秒时间戳，0 表示本次启动以来没变过）。
+    /// 搜索框据此判断「剪贴板里的东西还新鲜吗」，只对刚复制的内容给建议。
+    last_change: AtomicU64,
 }
 
 fn now_ms() -> u64 {
@@ -73,6 +79,7 @@ impl ClipboardService {
             default_dir,
             self_change: AtomicIsize::new(-1),
             suppress_until: AtomicU64::new(0),
+            last_change: AtomicU64::new(0),
         }))
     }
 
@@ -90,12 +97,14 @@ impl ClipboardService {
                         continue;
                     }
                     last = cc;
+                    // 不管记不记历史、是不是自己写的，变化时刻都要记下来
+                    svc.last_change.store(now_ms(), Ordering::Relaxed);
                     if cc == svc.self_change.load(Ordering::Relaxed)
                         || now_ms() < svc.suppress_until.load(Ordering::Relaxed)
                     {
                         continue;
                     }
-                    let cfg = app.state::<ConfigStore>().get().clipboard;
+                    let cfg = app.state::<ConfigStore>().get().clipboard.clone();
                     if !cfg.enabled {
                         continue;
                     }
@@ -191,7 +200,7 @@ impl ClipboardService {
         if text.trim().is_empty() {
             return;
         }
-        let cfg = app.state::<ConfigStore>().get().clipboard;
+        let cfg = app.state::<ConfigStore>().get().clipboard.clone();
         if !cfg.enabled {
             return;
         }
@@ -208,7 +217,17 @@ impl ClipboardService {
     fn write(&self, content: &Content) -> Result<(), String> {
         let cc = pasteboard::write(content)?;
         self.self_change.store(cc, Ordering::Relaxed);
+        // 自己写的也算「刚复制」，否则刚复制完呼出搜索框反而没有建议
+        self.last_change.store(now_ms(), Ordering::Relaxed);
         Ok(())
+    }
+
+    /// 剪贴板内容距今多少毫秒；从没变过返回 None
+    pub fn age_ms(&self) -> Option<u64> {
+        match self.last_change.load(Ordering::Relaxed) {
+            0 => None,
+            t => Some(now_ms().saturating_sub(t)),
+        }
     }
 
     /// 复制或粘贴多条内容（按传入顺序）。
@@ -300,26 +319,6 @@ impl ClipboardService {
         });
     }
 
-    /// 全局快捷键「粘贴第 N 条」：不打开搜索框，直接粘贴到当前应用
-    pub fn paste_nth(&self, n: u32) -> Result<(), String> {
-        let clip = self
-            .store
-            .lock()
-            .unwrap()
-            .nth(n)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("剪贴板历史不足 {n} 条"))?;
-        let content = self.content_of(&clip)?;
-        if !pasteboard::is_trusted(false) {
-            self.write(&content)?;
-            pasteboard::is_trusted(true);
-            return Err("需要辅助功能权限才能自动粘贴".into());
-        }
-        let _ = self.store.lock().unwrap().touch(clip.id);
-        // 等用户松开快捷键的修饰键，避免和 ⌘V 叠加
-        self.paste_sequence(vec![content], Duration::from_millis(120));
-        Ok(())
-    }
 
     /// 切换数据目录；目标已有数据（如另一台电脑同步来的）则直接使用，否则复制现有数据过去
     pub fn switch_dir(&self, custom: Option<&str>) -> Result<String, String> {
@@ -341,9 +340,134 @@ impl ClipboardService {
         Ok(msg.into())
     }
 
+    /// 按行导入：一行一条，存进来、设为收藏、打上标签。
+    ///
+    /// 用来把手头现成的清单（服务 appId、常用 SQL、固定话术……）一次性灌进收藏，
+    /// 而不是复制一条收藏一条。**倒着插**：列表按 `used_at DESC, id DESC` 排，
+    /// 而一次导入里这些记录的秒级时间戳是一样的，倒着插文件第一行才会排在最上面。
+    pub fn import_lines(&self, text: &str, tag: Option<&str>, source: &str) -> ImportResult {
+        let tag = tag.map(str::trim).filter(|t| !t.is_empty());
+        let mut result = ImportResult::default();
+        let lines = parse_lines(text, &mut result.ignored);
+        let mut store = self.store.lock().unwrap();
+        for line in lines.iter().rev() {
+            let hash = hash_of("t", line.as_bytes());
+            let existed = store.id_of_hash(&hash).ok().flatten();
+            let id = match store.upsert(&NewClip {
+                kind: Kind::Text,
+                content: line,
+                hash: &hash,
+                meta: &line.chars().count().to_string(),
+                source_app: Some(source),
+                source_bundle: None,
+            }) {
+                Ok(id) => id,
+                Err(e) => {
+                    eprintln!("[clipboard] 导入失败 {line}: {e}");
+                    result.ignored += 1;
+                    continue;
+                }
+            };
+            // 已经在库里、而且收藏和标签都齐了，就不用动它
+            let before = store.get(id).ok().flatten();
+            let was_ready = before.as_ref().is_some_and(|c| {
+                c.favorite && tag.is_none_or(|t| c.tags.iter().any(|x| x == t))
+            });
+            if existed.is_some() && was_ready {
+                result.skipped += 1;
+                continue;
+            }
+            let _ = store.set_favorite(id, true);
+            if let Some(t) = tag {
+                let mut tags = before.map(|c| c.tags).unwrap_or_default();
+                if !tags.iter().any(|x| x == t) {
+                    tags.push(t.to_string());
+                }
+                let _ = store.set_tags(id, &tags);
+            }
+            if existed.is_some() {
+                result.updated += 1;
+            } else {
+                result.added += 1;
+            }
+        }
+        result
+    }
+
+    /// 按行批量删除：每行一条，按**内容完全相同**去找，找到就删掉。
+    ///
+    /// 和批量收藏用同一套行规则（空行、`#` 注释、自己重复的都跳过），
+    /// 这样同一份清单既能拿来加、也能拿来删。
+    pub fn delete_lines(&self, text: &str) -> DeleteResult {
+        let mut result = DeleteResult::default();
+        let lines = parse_lines(text, &mut result.ignored);
+        let mut store = self.store.lock().unwrap();
+        for line in &lines {
+            let hash = hash_of("t", line.as_bytes());
+            match store.id_of_hash(&hash).ok().flatten() {
+                Some(id) => match store.delete(id) {
+                    Ok(()) => result.deleted += 1,
+                    Err(e) => {
+                        eprintln!("[clipboard] 删除失败 {line}: {e}");
+                        result.ignored += 1;
+                    }
+                },
+                // 库里本来就没有这条，说一声就行，不算错
+                None => result.missing += 1,
+            }
+        }
+        result
+    }
+
     pub fn current_dir(&self) -> PathBuf {
         self.store.lock().unwrap().dir.clone()
     }
+}
+
+/// 把一段文本拆成要处理的行：去掉首尾空白，跳过空行、`#` 注释和自己重复的。
+/// 跳过的计入 `ignored`
+fn parse_lines(text: &str, ignored: &mut usize) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        // 空行和 # 注释跳过：手写的清单里这两样很常见
+        if line.is_empty() || line.starts_with('#') {
+            *ignored += 1;
+            continue;
+        }
+        // 自己重复的只算一条
+        if seen.insert(line.to_string()) {
+            out.push(line.to_string());
+        } else {
+            *ignored += 1;
+        }
+    }
+    out
+}
+
+/// 按行批量删除的结果
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+pub struct DeleteResult {
+    /// 真删掉的
+    pub deleted: usize,
+    /// 库里没有这条内容
+    pub missing: usize,
+    /// 空行、注释、自己重复的
+    pub ignored: usize,
+}
+
+/// 按行导入的结果。分清四种去向，用户才知道「这次到底进去了什么」
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+pub struct ImportResult {
+    /// 新加进来的
+    pub added: usize,
+    /// 本来就有，这次补上了收藏或标签
+    pub updated: usize,
+    /// 本来就有，而且收藏和标签都齐了
+    pub skipped: usize,
+    /// 空行、注释、文件里自己重复的
+    pub ignored: usize,
 }
 
 fn hash_of(prefix: &str, bytes: &[u8]) -> String {
@@ -357,14 +481,6 @@ fn hash_of(prefix: &str, bytes: &[u8]) -> String {
 
 pub struct ClipboardModule;
 
-const PASTE_NTH: [&str; 9] = [
-    "paste-1", "paste-2", "paste-3", "paste-4", "paste-5", "paste-6", "paste-7", "paste-8", "paste-9",
-];
-const PASTE_NTH_TITLES: [&str; 9] = [
-    "粘贴第 1 条", "粘贴第 2 条", "粘贴第 3 条", "粘贴第 4 条", "粘贴第 5 条",
-    "粘贴第 6 条", "粘贴第 7 条", "粘贴第 8 条", "粘贴第 9 条",
-];
-
 impl Module for ClipboardModule {
     fn id(&self) -> &'static str {
         "clipboard"
@@ -373,33 +489,29 @@ impl Module for ClipboardModule {
         "剪贴板"
     }
     fn commands(&self) -> Vec<CommandDef> {
-        let mut v = vec![CommandDef {
-            key: "open",
-            title: "剪贴板历史",
-            subtitle: "浏览、搜索并粘贴复制过的内容",
-            icon: "📋",
-            keywords: &["clipboard", "history", "粘贴板", "复制历史"],
-            view: Some(VIEW),
-            hidden: false,
-        }];
-        for (key, title) in PASTE_NTH.iter().zip(PASTE_NTH_TITLES) {
-            v.push(CommandDef {
-                key,
-                title,
-                subtitle: "",
+        vec![
+            CommandDef {
+                key: "open",
+                title: "剪贴板历史",
+                subtitle: "浏览、搜索并粘贴复制过的内容",
                 icon: "📋",
-                keywords: &[],
-                view: None,
-                hidden: true,
-            });
-        }
-        v
+                keywords: &["clipboard", "history", "粘贴板", "复制历史"],
+                view: Some(VIEW),
+                hidden: false,
+            },
+            CommandDef {
+                key: "favorites",
+                title: "收藏",
+                subtitle: "只看收藏的内容，可按标签筛选",
+                icon: "⭐",
+                keywords: &["favorite", "star", "收藏", "shoucang", "标星", "标签"],
+                view: Some(VIEW_FAVORITES),
+                hidden: false,
+            },
+        ]
     }
     fn execute(&self, key: &str, app: &AppHandle) -> Result<(), String> {
-        if let Some(n) = key.strip_prefix("paste-").and_then(|n| n.parse::<u32>().ok()) {
-            return app.state::<Arc<ClipboardService>>().paste_nth(n);
-        }
-        window::show_launcher(app, VIEW);
+        window::show_launcher(app, if key == "favorites" { VIEW_FAVORITES } else { VIEW });
         Ok(())
     }
 }
@@ -433,4 +545,95 @@ pub fn handle_protocol(
         };
         responder.respond(res.unwrap_or_else(|_| Response::new(Vec::new())));
     });
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    fn svc(name: &str) -> Arc<ClipboardService> {
+        let dir = std::env::temp_dir().join(format!("wtools-import-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        ClipboardService::open(dir, None).unwrap()
+    }
+
+    fn favorites(s: &ClipboardService) -> Vec<String> {
+        s.store
+            .lock()
+            .unwrap()
+            .list("", store::Filter::Favorite, None, 100)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.content)
+            .collect()
+    }
+
+    /// 一行一条、自动收藏、打上标签；空行和 # 注释不算
+    #[test]
+    fn imports_one_favorite_per_line() {
+        let s = svc("basic");
+        let r = s.import_lines("alpha\n\n# 这是注释\nbeta\n  gamma  \n", Some("appid"), "导入");
+        assert_eq!((r.added, r.updated, r.skipped, r.ignored), (3, 0, 0, 2));
+        // 文件里的顺序 = 收藏页里的顺序（倒着插就是为了这个）
+        assert_eq!(favorites(&s), ["alpha", "beta", "gamma"]);
+        let tags = s.store.lock().unwrap().tags().unwrap();
+        assert_eq!(tags, ["appid"]);
+    }
+
+    /// 同一份清单导两次不会出现重复条目
+    #[test]
+    fn importing_twice_changes_nothing() {
+        let s = svc("twice");
+        s.import_lines("alpha\nbeta\n", Some("appid"), "导入");
+        let again = s.import_lines("alpha\nbeta\n", Some("appid"), "导入");
+        assert_eq!((again.added, again.updated, again.skipped), (0, 0, 2));
+        assert_eq!(favorites(&s), ["alpha", "beta"]);
+    }
+
+    /// 文件里自己写重了的，只进一条
+    #[test]
+    fn duplicate_lines_inside_the_file_collapse() {
+        let s = svc("dup");
+        let r = s.import_lines("alpha\nalpha\nbeta\n", None, "导入");
+        assert_eq!((r.added, r.ignored), (2, 1));
+        assert_eq!(favorites(&s), ["alpha", "beta"]);
+    }
+
+    /// 批量删除：按内容完全相同去找；库里没有的只是报个数，不算错
+    #[test]
+    fn bulk_delete_removes_exactly_the_listed_lines() {
+        let s = svc("delete");
+        s.import_lines("alpha\nbeta\ngamma\n", Some("appid"), "导入");
+        assert_eq!(favorites(&s), ["alpha", "beta", "gamma"]);
+
+        let r = s.delete_lines("beta\n# 注释\n\nnot-there\nbeta\n");
+        assert_eq!(r.deleted, 1, "只删 beta");
+        assert_eq!(r.missing, 1, "not-there 库里没有");
+        assert_eq!(r.ignored, 3, "注释、空行、重复的 beta");
+        assert_eq!(favorites(&s), ["alpha", "gamma"]);
+    }
+
+    /// 同一份清单既能拿来加、也能拿来删——行规则是同一套
+    #[test]
+    fn the_same_list_can_add_and_remove() {
+        let s = svc("roundtrip");
+        let list = "# 途虎服务\nalpha\n\nbeta\n";
+        s.import_lines(list, Some("appid"), "导入");
+        assert_eq!(favorites(&s), ["alpha", "beta"]);
+        let r = s.delete_lines(list);
+        assert_eq!(r.deleted, 2);
+        assert!(favorites(&s).is_empty());
+    }
+
+    /// 已经在剪贴板历史里、但还没收藏的，导入时补上收藏和标签，算「更新」
+    #[test]
+    fn existing_history_entry_gets_promoted() {
+        let s = svc("promote");
+        s.save(&pasteboard::Content::Text("alpha".into()), Some("Chrome"), None, 100, 0).unwrap();
+        assert!(favorites(&s).is_empty(), "刚复制的还不是收藏");
+        let r = s.import_lines("alpha\n", Some("appid"), "导入");
+        assert_eq!((r.added, r.updated, r.skipped), (0, 1, 0));
+        assert_eq!(favorites(&s), ["alpha"]);
+    }
 }

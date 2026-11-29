@@ -9,12 +9,12 @@ use super::{
     ClipboardService,
 };
 use crate::{
-    config::{ConfigStore, CustomAction},
+    config::{ActionOutput, ConfigStore, CustomAction, Layout},
     ocr::{self, OcrResult},
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 type Svc<'a> = State<'a, Arc<ClipboardService>>;
 
@@ -294,6 +294,7 @@ pub async fn clipboard_run_action(
         .state::<ConfigStore>()
         .get()
         .clipboard
+        .clone()
         .actions
         .into_iter()
         .find(|a| a.id == action_id)
@@ -327,17 +328,17 @@ pub async fn clipboard_run_action(
                 crate::window::hide_launcher(&app2, false);
                 Ok(ActionResult { output: None, message: None })
             }
-            Outcome::Output(out) => match action.output.as_str() {
-                "copy" => {
+            Outcome::Output(out) => match action.output {
+                ActionOutput::Copy => {
                     svc.deliver(&app2, vec![Content::Text(out)], false)?;
                     Ok(ActionResult { output: None, message: None })
                 }
-                "paste" => {
+                ActionOutput::Paste => {
                     svc.deliver(&app2, vec![Content::Text(out)], true)?;
                     Ok(ActionResult { output: None, message: None })
                 }
-                "none" => Ok(ActionResult { output: None, message: Some("已执行".into()) }),
-                _ => Ok(ActionResult { output: Some(out), message: None }),
+                ActionOutput::None => Ok(ActionResult { output: None, message: Some("已执行".into()) }),
+                ActionOutput::Show => Ok(ActionResult { output: Some(out), message: None }),
             },
         }
     })
@@ -360,8 +361,8 @@ pub struct ClipboardSettings {
     max_items: u32,
     max_days: u32,
     actions: Vec<CustomAction>,
-    #[serde(default = "default_layout")]
-    layout: String,
+    #[serde(default)]
+    layout: Layout,
     #[serde(default = "default_max_lines")]
     max_lines: u32,
     /// 只读：当前实际使用的数据目录
@@ -372,17 +373,13 @@ pub struct ClipboardSettings {
     is_default_dir: bool,
 }
 
-fn default_layout() -> String {
-    "dual".into()
-}
-
 fn default_max_lines() -> u32 {
     4
 }
 
 #[tauri::command]
 pub fn clipboard_get_settings(store: State<'_, ConfigStore>, svc: Svc<'_>) -> ClipboardSettings {
-    let c = store.get().clipboard;
+    let c = store.get().clipboard.clone();
     ClipboardSettings {
         enabled: c.enabled,
         max_items: c.max_items,
@@ -407,7 +404,7 @@ pub fn clipboard_set_settings(settings: ClipboardSettings, store: State<'_, Conf
         c.clipboard.max_items = settings.max_items.clamp(50, 100_000);
         c.clipboard.max_days = settings.max_days;
         c.clipboard.actions = settings.actions;
-        c.clipboard.layout = if settings.layout == "single" { "single".into() } else { "dual".into() };
+        c.clipboard.layout = settings.layout;
         c.clipboard.max_lines = settings.max_lines.clamp(1, 20);
     })
 }
@@ -431,6 +428,40 @@ pub async fn clipboard_choose_dir() -> Result<Option<String>, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// 批量收藏：一行一条，存进来并设为收藏、打上标签（标签留空就不打）
+#[tauri::command]
+pub async fn clipboard_bulk_favorite(
+    text: String,
+    tag: Option<String>,
+    app: AppHandle,
+    svc: Svc<'_>,
+) -> Result<super::ImportResult, String> {
+    let tag = tag.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    let svc = svc.inner().clone();
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        svc.import_lines(&text, tag.as_deref(), "批量收藏")
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit_to(crate::window::LAUNCHER, "clipboard:changed", ());
+    Ok(r)
+}
+
+/// 批量删除：一行一条，按内容完全相同去找，找到就删
+#[tauri::command]
+pub async fn clipboard_bulk_delete(
+    text: String,
+    app: AppHandle,
+    svc: Svc<'_>,
+) -> Result<super::DeleteResult, String> {
+    let svc = svc.inner().clone();
+    let r = tauri::async_runtime::spawn_blocking(move || svc.delete_lines(&text))
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit_to(crate::window::LAUNCHER, "clipboard:changed", ());
+    Ok(r)
 }
 
 /// 切换数据目录；`dir` 为 None 时恢复默认目录

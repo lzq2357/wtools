@@ -5,13 +5,10 @@
 
 use super::{CommandDef, Module};
 use serde::Serialize;
-use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager};
-
-pub const WINDOW: &str = "json";
+use tauri::AppHandle;
 
 /// 打开窗口时要切到的页签和要载入的内容。
-/// 窗口刚创建时前端还没开始监听事件，所以先存在这里，由前端加载完后主动来取。
+/// 窗口刚创建时前端还没开始监听事件，参数先交给 `window` 暂存，由前端加载完主动来取
 #[derive(Debug, Clone, Serialize)]
 pub struct Pending {
     mode: String,
@@ -20,14 +17,9 @@ pub struct Pending {
     right: Option<String>,
 }
 
-static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
-
 pub fn open(app: &AppHandle, mode: &str, text: Option<String>, right: Option<String>) -> Result<(), String> {
-    *PENDING.lock().unwrap() = Some(Pending { mode: mode.to_string(), text, right });
-    if let Some(w) = app.get_webview_window(WINDOW) {
-        let _ = w.emit_to(WINDOW, "json:open", ());
-    }
-    crate::window::open_tool(app, WINDOW, "json.html", "JSON 工具", (1100.0, 720.0), (720.0, 480.0))
+    let pending = Pending { mode: mode.to_string(), text, right };
+    crate::window::open_with(app, &crate::window::JSON, pending)
 }
 
 pub struct JsonModule;
@@ -74,12 +66,6 @@ impl Module for JsonModule {
 pub mod commands {
     use super::*;
     use crate::modules::clipboard::pasteboard::{self, Content};
-
-    /// 前端加载完 / 收到 json:open 后调用，取走要打开的页签和内容
-    #[tauri::command]
-    pub fn json_take_pending() -> Option<Pending> {
-        PENDING.lock().unwrap().take()
-    }
 
     /// 从剪贴板历史等地方打开 JSON 工具并载入文本
     #[tauri::command]

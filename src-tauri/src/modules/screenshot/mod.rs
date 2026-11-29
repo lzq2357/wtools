@@ -44,7 +44,6 @@ struct Session {
 }
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
-static PENDING: Mutex<Option<StartInfo>> = Mutex::new(None);
 /// 截图进行中（防止重复触发）
 static BUSY: AtomicBool = AtomicBool::new(false);
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -110,7 +109,8 @@ fn grab(mode: &str) -> Result<Display, String> {
         windows,
     };
     *SESSION.lock().unwrap() = Some(Session { seq, capture: cap });
-    *PENDING.lock().unwrap() = Some(info);
+    // 遮罩窗口是自己管的（首次创建、之后只隐藏），但待取参数走统一那套
+    crate::window::set_pending(WINDOW, info);
     Ok(display)
 }
 
@@ -175,7 +175,7 @@ fn cover_display(win: &WebviewWindow, d: &Display) {
 
 fn reset() {
     *SESSION.lock().unwrap() = None;
-    *PENDING.lock().unwrap() = None;
+    crate::window::clear_pending(WINDOW);
     BUSY.store(false, Ordering::SeqCst);
 }
 
@@ -273,12 +273,6 @@ pub mod commands {
             InvokeBody::Raw(bytes) if !bytes.is_empty() => Ok(bytes.clone()),
             _ => Err("没有收到图片数据".into()),
         }
-    }
-
-    /// 前端加载完 / 收到 shot:start 后调用，取走本次截图信息
-    #[tauri::command]
-    pub fn shot_take_pending() -> Option<StartInfo> {
-        PENDING.lock().unwrap().take()
     }
 
     /// 截图的 RGBA 像素（原始字节，前端直接放进 ImageData，省去编解码）

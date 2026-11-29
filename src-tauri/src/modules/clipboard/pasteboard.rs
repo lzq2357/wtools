@@ -88,6 +88,48 @@ pub fn read() -> Option<Content> {
     })
 }
 
+/// 只看类型、不解码图片的轻量读取结果
+#[derive(Debug, Clone)]
+pub enum Peek {
+    Text(String),
+    Image,
+    Files(Vec<String>),
+}
+
+/// 探一眼剪贴板里是什么。与 [`read`] 的优先级一致，但图片只报类型不取数据——
+/// 解码 + 重新编码 PNG 很贵，呼出搜索框这种高频路径不能走那条线。
+pub fn peek() -> Option<Peek> {
+    autoreleasepool(|_| {
+        let pb = NSPasteboard::generalPasteboard();
+        let types: Vec<String> = pb.types()?.iter().map(|t| t.to_string()).collect();
+        if types.iter().any(|t| SKIP_TYPES.contains(&t.as_str())) {
+            return None;
+        }
+        let has = |t: &NSString| types.iter().any(|x| *x == t.to_string());
+
+        if has(unsafe { NSPasteboardTypeFileURL }) {
+            let files: Vec<String> = pb
+                .pasteboardItems()?
+                .iter()
+                .filter_map(|item| item.stringForType(unsafe { NSPasteboardTypeFileURL }))
+                .filter_map(|url| NSURL::URLWithString(&url))
+                .filter_map(|url| url.path().map(|p| p.to_string()))
+                .collect();
+            if !files.is_empty() {
+                return Some(Peek::Files(files));
+            }
+        }
+        if has(unsafe { NSPasteboardTypeString }) {
+            let s = pb.stringForType(unsafe { NSPasteboardTypeString })?.to_string();
+            if s.trim().is_empty() || s.len() > MAX_TEXT_BYTES {
+                return None;
+            }
+            return Some(Peek::Text(s));
+        }
+        (has(unsafe { NSPasteboardTypePNG }) || has(unsafe { NSPasteboardTypeTIFF })).then_some(Peek::Image)
+    })
+}
+
 /// 写入剪贴板，返回写入后的 changeCount（监听线程据此跳过自己写入的变化）
 pub fn write(content: &Content) -> Result<isize, String> {
     autoreleasepool(|_| {

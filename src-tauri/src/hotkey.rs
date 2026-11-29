@@ -70,7 +70,18 @@ pub fn apply_all(app: &AppHandle) -> HashMap<String, String> {
     let mut errors = HashMap::new();
     bound.clear();
 
-    for (action, accel) in app.state::<ConfigStore>().get().hotkeys {
+    let registry = app.state::<Registry>();
+    let store = app.state::<ConfigStore>();
+    // 功能被删掉后，配置里可能还留着它的绑定。不清掉的话那个组合键会被白白占住：
+    // 注册得上、按下去却没有对应的命令可执行
+    let mut stale = Vec::new();
+
+    let cfg = store.get();
+    for (action, accel) in cfg.hotkeys.clone() {
+        if action != LAUNCHER_TOGGLE && !registry.has_command(&action, &cfg) {
+            stale.push(action);
+            continue;
+        }
         let result = parse(&accel).and_then(|sc| {
             gs.register(sc)
                 .map(|_| sc)
@@ -87,6 +98,14 @@ pub fn apply_all(app: &AppHandle) -> HashMap<String, String> {
         }
     }
     *state.errors.lock().unwrap() = errors.clone();
+    if !stale.is_empty() {
+        eprintln!("[hotkey] 清掉已失效的绑定: {}", stale.join(", "));
+        let _ = store.update(|c| {
+            for action in &stale {
+                c.hotkeys.remove(action);
+            }
+        });
+    }
     errors
 }
 
@@ -99,7 +118,8 @@ pub fn suspend(app: &AppHandle) {
 /// 设置或清除某个动作的快捷键
 pub fn set(app: &AppHandle, action: &str, accel: Option<String>) -> Result<(), String> {
     let registry = app.state::<Registry>();
-    if action != LAUNCHER_TOGGLE && !registry.has_command(action) {
+    let cfg = app.state::<crate::config::ConfigStore>().get();
+    if action != LAUNCHER_TOGGLE && !registry.has_command(action, &cfg) {
         return Err(format!("未知动作 {action}"));
     }
     if action == LAUNCHER_TOGGLE && accel.is_none() {
@@ -111,7 +131,7 @@ pub fn set(app: &AppHandle, action: &str, accel: Option<String>) -> Result<(), S
 
     if let Some(accel) = &accel {
         let id = parse(accel)?.id();
-        let conflict = store.get().hotkeys.into_iter().find(|(other, other_accel)| {
+        let conflict = store.get().hotkeys.clone().into_iter().find(|(other, other_accel)| {
             other != action && parse(other_accel).map(|s| s.id()).ok() == Some(id)
         });
         if let Some((other, _)) = conflict {
@@ -147,7 +167,7 @@ pub fn action_title(app: &AppHandle, action: &str) -> String {
         return "呼出搜索框".into();
     }
     app.state::<Registry>()
-        .bindable_commands()
+        .bindable_commands(&app.state::<crate::config::ConfigStore>().get())
         .into_iter()
         .find(|c| c.id == action)
         .map(|c| c.title)

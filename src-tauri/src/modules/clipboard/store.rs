@@ -103,11 +103,12 @@ impl Store {
         let _ = std::fs::create_dir_all(&images_dir);
         let db = dir.join("clipboard.db");
         let conn = Connection::open(&db)?;
-        conn.busy_timeout(std::time::Duration::from_secs(3))?;
+        // busy_timeout 用 PRAGMA 设置：rusqlite 0.43 的 busy_timeout() 内部调用
+        // sqlite3_set_clientdata（SQLite 3.47+ 新 API），系统自带 libsqlite3 没有该符号
         conn.execute_batch(if synced {
-            "PRAGMA journal_mode = DELETE;"
+            "PRAGMA busy_timeout = 3000; PRAGMA journal_mode = DELETE;"
         } else {
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;"
+            "PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;"
         })?;
         migrate(&conn)?;
         Ok(Self {
@@ -184,15 +185,11 @@ impl Store {
         rows.collect()
     }
 
-    /// 默认排序下的第 n 条（从 1 开始）
-    pub fn nth(&mut self, n: u32) -> rusqlite::Result<Option<Clip>> {
+    /// 这段内容在不在库里（按内容哈希查）。导入时用来分清「新增」还是「已有」
+    pub fn id_of_hash(&mut self, hash: &str) -> rusqlite::Result<Option<i64>> {
         self.ensure_fresh();
         self.conn
-            .query_row(
-                &format!("SELECT {COLUMNS} FROM clips ORDER BY used_at DESC, id DESC LIMIT 1 OFFSET ?1"),
-                [n.saturating_sub(1)],
-                row_to_clip,
-            )
+            .query_row("SELECT id FROM clips WHERE hash = ?1", params![hash], |r| r.get(0))
             .optional()
     }
 
@@ -447,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    fn ocr_text_is_searchable_and_nth() {
+    fn ocr_text_is_searchable() {
         let mut s = tmp_store("b");
         let id = s
             .upsert(&NewClip { kind: Kind::Image, content: "abc", hash: "i1", meta: "1×1", source_app: None, source_bundle: None })
@@ -456,8 +453,6 @@ mod tests {
         s.set_ocr(id, "{}", "发票号码 12345").unwrap();
         assert_eq!(s.list("发票", Filter::Kind(Kind::Image), None, 10).unwrap()[0].id, id);
         assert!(s.get(id).unwrap().unwrap().has_ocr);
-        assert_eq!(s.nth(1).unwrap().unwrap().content, "later");
-        assert_eq!(s.nth(2).unwrap().unwrap().id, id);
     }
 
     #[test]

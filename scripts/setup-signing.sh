@@ -13,7 +13,7 @@ NAME="wtools Local Signing"
 KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
 
 if security find-certificate -c "$NAME" "$KEYCHAIN" >/dev/null 2>&1; then
-  echo "证书「$NAME」已存在，无需重复创建。"
+  echo "证书「${NAME}」已存在，无需重复创建。"
   exit 0
 fi
 
@@ -42,5 +42,5 @@ CFG
 # -T 允许 codesign 使用这把私钥
 security import "$TMP/cert.p12" -k "$KEYCHAIN" -P wtools -T /usr/bin/codesign >/dev/null
 
-echo "已创建证书「$NAME」。之后运行 pnpm release 会自动用它签名。"
+echo "已创建证书「${NAME}」。之后运行 pnpm release 会自动用它签名。"
 echo "首次签名时如果弹出「codesign 想要使用钥匙串中的密钥」，请输入登录密码并点「始终允许」。"

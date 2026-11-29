@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  applyConventions,
   decodeUnicode,
   diff,
   encodeUnicode,
@@ -136,4 +137,74 @@ test("大文件性能", () => {
   const ms = performance.now() - t;
   assert.equal(out, JSON.stringify(JSON.parse(big), null, 2));
   console.log(`  ${(big.length / 1e6).toFixed(1)} MB 解析+格式化 ${ms.toFixed(0)} ms`);
+});
+
+test("Java toString 解析", () => {
+  const r = smartParse("Money{amount=100, currency=CNY, detail=Item{id=7, ok=true}}");
+  assert.ok(r.ok);
+  assert.equal(
+    stringify(r.node, { indent: "" }),
+    '{"amount":100,"currency":"CNY","detail":{"id":7,"ok":true}}',
+  );
+  assert.ok(r.fixes.includes("Java toString"));
+});
+
+test("Java toString：裸值里的空格、冒号、null 与嵌套数组", () => {
+  const r = smartParse(
+    "Order{no=20240301123456789012, time=2026-07-07 17:53:01, memo=null, tags=[a, b], sub=X{v=1.5}}",
+  );
+  assert.ok(r.ok);
+  assert.equal(
+    stringify(r.node, { indent: "" }),
+    '{"no":20240301123456789012,"time":"2026-07-07 17:53:01","memo":null,"tags":["a","b"],"sub":{"v":1.5}}',
+  );
+});
+
+test("*Timestamp 字段转毫秒时间戳", () => {
+  const r = smartParse('{"createTimestamp":"2026-07-07 17:53:01.065","createTime":"2026-07-07 17:53:01"}');
+  assert.ok(r.ok);
+  const out = applyConventions(r.node, { timestamps: true });
+  assert.equal(out.timestamps, 1);
+  const expect = new Date("2026-07-07T17:53:01.065").getTime();
+  assert.equal(
+    stringify(out.node, { indent: "" }),
+    `{"createTimestamp":${expect},"createTime":"2026-07-07 17:53:01"}`,
+  );
+});
+
+test("扩展字段的对象值序列化成 JSON 字符串", () => {
+  const r = smartParse('{"additionalInfo":{"a":{"x":1},"b":"plain"},"other":{"a":{"x":1}}}');
+  assert.ok(r.ok);
+  const out = applyConventions(r.node, { extMap: true });
+  assert.equal(out.extMaps, 1);
+  assert.equal(
+    stringify(out.node, { indent: "" }),
+    '{"additionalInfo":{"a":"{\\"x\\":1}","b":"plain"},"other":{"a":{"x":1}}}',
+  );
+});
+
+test("字符串值里的 Java toString 会被展开", () => {
+  const r = smartParse('{\n"paidAmount":"Money{currency=CNY, amount=157189}"\n}');
+  assert.ok(r.ok);
+  // 默认格式化不动它
+  assert.equal(
+    stringify(r.node, { indent: "" }),
+    '{"paidAmount":"Money{currency=CNY, amount=157189}"}',
+  );
+  // 开了 java 选项才展开
+  const out = applyConventions(r.node, { java: true });
+  assert.equal(out.javaObjects, 1);
+  assert.equal(
+    stringify(out.node, { indent: "" }),
+    '{"paidAmount":{"currency":"CNY","amount":157189}}',
+  );
+  // 「展开嵌套」按钮同样认
+  assert.equal(expandNested(r.node).count, 1);
+});
+
+test("不是 Java toString 的字符串不动", () => {
+  const r = smartParse('{"a":"随便一句话{","b":"1{2}","c":"Money{"}');
+  assert.ok(r.ok);
+  const out = applyConventions(r.node, { java: true });
+  assert.equal(out.javaObjects, 0);
 });

@@ -1,6 +1,6 @@
 //! 自定义操作：打开网址 / 运行 Shell 命令，以及「一键检测是否可用」
 
-use crate::config::CustomAction;
+use crate::config::{ActionKind, CustomAction};
 use serde::Serialize;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -26,20 +26,19 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(15);
 const TEST_TIMEOUT: Duration = Duration::from_secs(6);
 
 pub fn run(action: &CustomAction, input: &Input) -> Result<Outcome, String> {
-    match action.kind.as_str() {
-        "url" => {
+    match action.kind {
+        ActionKind::Url => {
             let url = fill_url(&action.template, input);
             spawn_detached("open", &[&url])?;
             Ok(Outcome::Done)
         }
-        "shell" => {
+        ActionKind::Shell => {
             let out = run_shell(&action.template, input, RUN_TIMEOUT)?;
             if !out.success {
                 return Err(format!("命令执行失败（退出码 {}）：{}", out.code, out.stderr.trim()));
             }
             Ok(Outcome::Output(out.stdout.trim_end().to_string()))
         }
-        other => Err(format!("未知操作类型 {other}")),
     }
 }
 
@@ -57,8 +56,8 @@ pub fn test(action: &CustomAction) -> TestResult {
         file: None,
     };
     let fail = |m: String| TestResult { ok: false, message: m };
-    match action.kind.as_str() {
-        "url" => {
+    match action.kind {
+        ActionKind::Url => {
             if action.template.trim().is_empty() {
                 return fail("网址不能为空".into());
             }
@@ -78,7 +77,7 @@ pub fn test(action: &CustomAction) -> TestResult {
                 Err(e) => fail(format!("无法访问：{e}")),
             }
         }
-        "shell" => {
+        ActionKind::Shell => {
             if action.template.trim().is_empty() {
                 return fail("命令不能为空".into());
             }
@@ -98,7 +97,6 @@ pub fn test(action: &CustomAction) -> TestResult {
                 Err(e) => fail(e),
             }
         }
-        other => fail(format!("未知操作类型 {other}")),
     }
 }
 
@@ -217,15 +215,16 @@ fn url_encode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{ActionOutput, ClipKind};
 
-    fn action(kind: &str, template: &str) -> CustomAction {
+    fn action(kind: ActionKind, template: &str) -> CustomAction {
         CustomAction {
             id: "t".into(),
             name: "t".into(),
-            kind: kind.into(),
+            kind,
             template: template.into(),
-            applies_to: vec!["text".into()],
-            output: "show".into(),
+            applies_to: vec![ClipKind::Text],
+            output: ActionOutput::Show,
         }
     }
 
@@ -245,8 +244,8 @@ mod tests {
 
     #[test]
     fn shell_test_reports_failure_and_timeout() {
-        assert!(!test(&action("shell", "exit 3")).ok);
-        assert!(test(&action("shell", "cat")).ok);
+        assert!(!test(&action(ActionKind::Shell, "exit 3")).ok);
+        assert!(test(&action(ActionKind::Shell, "cat")).ok);
         let start = Instant::now();
         let r = run_shell("sleep 5", &Input { kind: "text", text: String::new(), file: None }, Duration::from_millis(300));
         assert!(r.is_err() && start.elapsed() < Duration::from_secs(2));
@@ -254,6 +253,6 @@ mod tests {
 
     #[test]
     fn url_without_scheme_fails() {
-        assert!(!test(&action("url", "example.com/{text}")).ok);
+        assert!(!test(&action(ActionKind::Url, "example.com/{text}")).ok);
     }
 }
